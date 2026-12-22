@@ -70,6 +70,9 @@ function inMemoryPrisma() {
       updateMany: mock(async ({ where, data }: any) => {
         const rows = tokens.filter((row) => {
           if (where.id && row.id !== where.id) return false;
+          if (where.userId && row.userId !== where.userId) return false;
+          if (where.accessTokenHash && row.accessTokenHash !== where.accessTokenHash) return false;
+          if (where.refreshTokenHash && row.refreshTokenHash !== where.refreshTokenHash) return false;
           if (where.clientId && row.clientId !== where.clientId) return false;
           if (where.revokedAt === null && row.revokedAt !== null) return false;
           if (where.OR) {
@@ -142,8 +145,8 @@ describe('McpOAuthService', () => {
     });
   });
 
-  it('runs DCR, authorization code + PKCE, refresh rotation, and revocation', async () => {
-    const { service, requests } = serviceFixture();
+  it('runs DCR, authorization code + PKCE, durable refresh, and account-scoped revocation', async () => {
+    const { service, requests, tokens } = serviceFixture();
     const client: any = await service.registerClient({
       client_name: 'OpenClaw',
       redirect_uris: ['http://127.0.0.1:33418/oauth/callback'],
@@ -191,6 +194,13 @@ describe('McpOAuthService', () => {
     });
     expect(second.access_token).not.toBe(first.access_token);
     expect(second.scope).toBe('goals:read');
+    expect(second.refresh_token).toBe(first.refresh_token);
+    expect(tokens[0].refreshExpiresAt).toBeNull();
+    expect(await service.resolveAccessToken(first.access_token)).toBeNull();
+    await service.revokeConnection('another-user', tokens[0].id);
+    expect(await service.resolveAccessToken(second.access_token)).not.toBeNull();
+    await service.revokeConnection('user-1', tokens[0].id);
+    expect(await service.resolveAccessToken(second.access_token)).toBeNull();
     expect(service.exchangeToken({
       grant_type: 'refresh_token',
       refresh_token: first.refresh_token,
@@ -198,8 +208,6 @@ describe('McpOAuthService', () => {
       resource: 'https://goals.example.com/api/mcp',
     })).rejects.toThrow('revoked');
 
-    await service.revokeToken({ token: second.access_token, client_id: client.client_id });
-    expect(await service.resolveAccessToken(second.access_token)).toBeNull();
   });
 
   it('rejects non-HTTPS non-loopback redirect URIs', async () => {
