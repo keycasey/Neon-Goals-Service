@@ -395,7 +395,7 @@ export class McpOAuthService {
           scopes: authorizationCode.scopes,
           resource: authorizationCode.resource,
           accessExpiresAt: new Date(now.getTime() + ACCESS_TOKEN_TTL_SECONDS * 1000),
-          refreshExpiresAt: new Date(now.getTime() + REFRESH_TOKEN_TTL_SECONDS * 1000),
+          refreshExpiresAt: null,
         },
       });
     });
@@ -414,7 +414,7 @@ export class McpOAuthService {
         where: { refreshTokenHash: hashOAuthSecret(refreshToken) },
       });
       if (
-        !current || current.revokedAt || !current.refreshExpiresAt || current.refreshExpiresAt <= now ||
+        !current || current.revokedAt || (current.refreshExpiresAt !== null && current.refreshExpiresAt <= now) ||
         current.clientId !== clientId || current.resource !== resource
       ) {
         throw new OAuthProtocolError('invalid_grant', 'Refresh token is invalid, expired, or revoked');
@@ -423,25 +423,36 @@ export class McpOAuthService {
       if (scopes.some((scope) => !current.scopes.includes(scope))) {
         throw new OAuthProtocolError('invalid_scope', 'Refresh cannot add scopes');
       }
-      const revoked = await tx.mcpOAuthToken.updateMany({
-        where: { id: current.id, revokedAt: null },
-        data: { revokedAt: now },
-      });
-      if (revoked.count !== 1) {
-        throw new OAuthProtocolError('invalid_grant', 'Refresh token was already used');
+      // A durable connection keeps the same refresh credential until revoked.
+      if (current.refreshExpiresAt === null) {
+        const updated = await tx.mcpOAuthToken.updateMany({
+          where: { id: current.id, revokedAt: null, accessTokenHash: current.accessTokenHash },
+          data: {
+            accessTokenHash: hashOAuthSecret(tokenPair.accessToken),
+            accessExpiresAt: new Date(now.getTime() + ACCESS_TOKEN_TTL_SECONDS * 1000),
+            scopes,
+          },
+        });
+        if (updated.count !== 1) {
+          throw new OAuthProtocolError('invalid_grant', 'Connection was revoked or refreshed concurrently');
+        }
+        tokenPair.refreshToken = refreshToken;
+        return { scopes };
       }
-      return tx.mcpOAuthToken.create({
+      const rotated = await tx.mcpOAuthToken.updateMany({
+        where: { id: current.id, revokedAt: null, refreshTokenHash: current.refreshTokenHash },
         data: {
-          clientId,
-          userId: current.userId,
           accessTokenHash: hashOAuthSecret(tokenPair.accessToken),
           refreshTokenHash: hashOAuthSecret(tokenPair.refreshToken),
           scopes,
-          resource: current.resource,
           accessExpiresAt: new Date(now.getTime() + ACCESS_TOKEN_TTL_SECONDS * 1000),
           refreshExpiresAt: new Date(now.getTime() + REFRESH_TOKEN_TTL_SECONDS * 1000),
         },
       });
+      if (rotated.count !== 1) {
+        throw new OAuthProtocolError('invalid_grant', 'Refresh token was already used');
+      }
+      return { scopes };
     });
     return this.tokenResponse(tokenPair, token.scopes);
   }
@@ -458,6 +469,25 @@ export class McpOAuthService {
       refresh_token: pair.refreshToken,
       scope: scopes.join(' '),
     };
+  }
+
+  async listConnections(userId: string) {
+    const rows = await this.prisma.mcpOAuthToken.findMany({
+      where: { userId, revokedAt: null },
+      orderBy: { createdAt: 'desc' },
+      select: {
+        id: true, scopes: true, lastUsedAt: true, createdAt: true,
+        refreshExpiresAt: true, client: { select: { clientName: true } },
+      },
+    });
+    return rows.map(({ client, ...connection }) => ({ ...connection, name: client.clientName }));
+  }
+
+  async revokeConnection(userId: string, id: string) {
+    await this.prisma.mcpOAuthToken.updateMany({
+      where: { userId, id, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
   }
 
   async revokeToken(body: Record<string, unknown>) {
