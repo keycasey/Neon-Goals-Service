@@ -18,6 +18,7 @@ import { APP_GUARD } from '@nestjs/core';
 import { ThrottlerGuard } from '@nestjs/throttler';
 import { validateEnvironment } from './config/env.validation';
 import { HealthController } from './health.controller';
+import { WorkroomProjectsController } from "./modules/workroom/workroom-projects.controller";
 import { McpModule } from './modules/mcp/mcp.module';
 import { WishlistModule } from './modules/wishlist/wishlist.module';
 import { TodosModule } from './modules/todos/todos.module';
@@ -48,7 +49,7 @@ import { TodosModule } from './modules/todos/todos.module';
     WishlistModule,
     TodosModule,
   ],
-  controllers: [HealthController],
+  controllers: [HealthController, WorkroomProjectsController],
   providers: [
     {
       provide: APP_GUARD,
