@@ -1,5 +1,5 @@
 import { Controller, Post, Get, Body, UseGuards, Param, Res, HttpStatus, Inject, forwardRef } from '@nestjs/common';
-import { Response } from 'express';
+import type { Response } from 'express';
 import { OpenAIService } from './openai/openai.service';
 import { PrismaService } from '../../config/prisma.service';
 import { GoalCommandService } from './goal-command.service';

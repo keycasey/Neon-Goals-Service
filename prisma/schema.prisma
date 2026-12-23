@@ -55,6 +55,7 @@ model User {
   mcpOAuthTokens          McpOAuthToken[]
   wishlistItems           WishlistItem[]
   todos                   Todo[]
+  workroomProjects        WorkroomProject[]
 }
 
 // Revocable private-proof credentials. Public ChatGPT access will use OAuth 2.1.
@@ -852,4 +853,29 @@ model ExtractionJob {
   @@index([userId])
   @@index([groupId])
   @@index([status])
+}
+
+// Durable project work, independent of personal chat runs and GitHub issue state.
+model WorkroomProject {
+  id           String         @id @default(cuid())
+  ownerId      String
+  title        String
+  outcome      String
+  repositoryId String?
+  owner        User           @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+  tasks        WorkroomTask[]
+
+  @@index([ownerId])
+}
+
+model WorkroomTask {
+  id          String          @id @default(cuid())
+  projectId   String
+  title       String
+  acceptance  String
+  issueNumber Int?
+  state       String          @default("pending")
+  project     WorkroomProject @relation(fields: [projectId], references: [id], onDelete: Restrict)
+
+  @@index([projectId])
 }
