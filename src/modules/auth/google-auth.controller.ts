@@ -8,6 +8,8 @@ import { DEFAULT_AI_MODEL_ID } from '../../config/ai-models';
 import { PrismaService } from '../../config/prisma.service';
 import { AuthService } from './auth.service';
 
+class ExistingEmailAccount extends ConflictException {}
+
 const cookieName = 'neon_google_oauth';
 
 @Controller('auth/google')
@@ -68,9 +70,11 @@ export class GoogleAuthController {
     } catch (error) {
       const collision = error instanceof ConflictException ||
         (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002');
-      destination.searchParams.set('error', collision
-        ? 'That email already has a Neon account. Use its original sign-in method, or try Google again if you just signed up.'
-        : 'Google sign-in could not be completed. Please try again.');
+      destination.searchParams.set('error', error instanceof ExistingEmailAccount
+        ? 'google_existing_email'
+        : collision
+          ? 'google_existing_account'
+          : 'Google sign-in could not be completed. Please try again.');
     }
     return res.redirect(303, destination.toString());
   }
@@ -81,6 +85,7 @@ export class GoogleAuthController {
 
     const email = address.toLowerCase();
     const matching = await this.prisma.user.findFirst({ where: { email: { equals: email, mode: 'insensitive' } } });
+    if (matching?.passwordHash) throw new ExistingEmailAccount();
     if (matching) throw new ConflictException();
     const name = displayName?.trim() || email.split('@')[0];
     return this.prisma.user.create({

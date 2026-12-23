@@ -1,7 +1,7 @@
 import { describe, expect, it, mock } from 'bun:test';
 import { GoogleAuthController } from './google-auth.controller';
 
-function fixture({ existing = null as null | { id: string }, matching = null as null | { id: string }, mismatch = false, verified = true } = {}) {
+function fixture({ existing = null as null | { id: string }, matching = null as null | { id: string; passwordHash?: string }, mismatch = false, verified = true } = {}) {
   const findUnique = mock(async () => existing);
   const create = mock(async (_args: unknown) => ({ id: 'new-user' }));
   const getToken = mock(async (_args: unknown) => ({ tokens: { id_token: 'test-token' } }));
@@ -50,6 +50,15 @@ describe('Google OAuth callback', () => {
     const { run, getToken } = fixture({ mismatch: true });
     expect((await run()).searchParams.has('error')).toBe(true);
     expect(getToken).not.toHaveBeenCalled();
+  });
+
+  it('routes password accounts to email sign-in and other accounts to the sign-in options', async () => {
+    const email = fixture({ matching: { id: 'email-user', passwordHash: 'fixture' } });
+    const other = fixture({ matching: { id: 'other-user' } });
+    expect((await email.run()).searchParams.get('error')).toBe('google_existing_email');
+    expect((await other.run()).searchParams.get('error')).toBe('google_existing_account');
+    expect(email.create).not.toHaveBeenCalled();
+    expect(other.create).not.toHaveBeenCalled();
   });
 
   it('does not use unverified emails or silently link existing accounts', async () => {
