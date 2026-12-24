@@ -1,0 +1,17 @@
+[Unit]
+Description=Neon Goals worker on Omarchy
+
+[Service]
+Type=exec
+WorkingDirectory=%h/.local/share/neon-goals/current/worker
+Environment=PYTHONUNBUFFERED=1
+Environment=WORKER_POLL_ENABLED=false
+Environment=WORKER_EXTRACTION_PROVIDER=codex
+EnvironmentFile=%h/.config/neon-goals/worker.env
+ExecStart=/usr/bin/bash %h/.local/share/neon-goals/current/deploy/start-omarchy-worker.sh
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=90
+
+[Install]
+WantedBy=default.target

@@ -9,6 +9,14 @@ jobs:
   deploy-service:
     runs-on: self-hosted
     steps:
+      - name: Validate worker deploy target
+        env:
+          NEON_WORKER_TARGET: ${{ vars.NEON_WORKER_TARGET }}
+        run: |
+          case "${NEON_WORKER_TARGET:-gilbert}" in
+            gilbert|omarchy) ;;
+            *) echo "::error::Invalid NEON_WORKER_TARGET"; exit 1 ;;
+          esac
       - name: Deploy Service
         run: |
           export PATH=/home/ec2-user/.bun/bin:$PATH
@@ -147,7 +155,18 @@ jobs:
             exit 1
           }
           bun run plaid:clear-legacy-credentials
-      - name: Deploy Worker
+      - name: Deploy Gilbert Worker
+        if: vars.NEON_WORKER_TARGET == '' || vars.NEON_WORKER_TARGET == 'gilbert'
         run: |
           cd /var/www/Neon-Goals-Service
           bash scripts/deploy-worker.sh
+      - name: Stage Omarchy Worker
+        if: vars.NEON_WORKER_TARGET == 'omarchy'
+        run: |
+          set -euo pipefail
+          release_sha=$(git -C /var/www/Neon-Goals-Service rev-parse --verify HEAD)
+          [[ "$release_sha" =~ ^[a-f0-9]{40}$ ]]
+          ssh -n -F /dev/null \
+            -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            -o ConnectTimeout=10 -i "$HOME/.ssh/neon-worker-omarchy" \
+            beast@omarchy "neon-stage $release_sha"

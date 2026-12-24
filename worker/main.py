@@ -157,14 +157,19 @@ async def lifespan(app: FastAPI):
     global polling_task
 
     # Startup
-    logger.info(f"🚀 Worker starting up - will poll {BACKEND_API_URL} for jobs every 30s")
-    polling_task = asyncio.create_task(poll_for_jobs())
+    global should_poll
+    should_poll = os.getenv("WORKER_POLL_ENABLED", "true").strip().lower() == "true"
+    if should_poll:
+        logger.info("Worker starting queue polling every 30s")
+        polling_task = asyncio.create_task(poll_for_jobs())
+    else:
+        logger.info("Worker starting in standby; queue polling is disabled")
+        polling_task = None
 
     yield
 
     # Shutdown
     logger.info("🛑 Worker shutting down...")
-    global should_poll
     should_poll = False
     if polling_task:
         polling_task.cancel()
@@ -1069,6 +1074,26 @@ Or on error: {{"success": false, "error": "..."}}"""
         )
     except Exception as e:
         logger.warning(f"Failed to send progress update: {e}")
+
+    if os.getenv("WORKER_EXTRACTION_PROVIDER", "claude") == "codex":
+        from codex_extraction import extract_from_evidence
+        from product_page import fetch_product_evidence
+
+        try:
+            evidence = asyncio.run(fetch_product_evidence(url))
+            result = extract_from_evidence(evidence, executable=os.getenv("WORKER_CODEX_BIN", "codex"))
+        except Exception as exc:
+            logger.warning("Codex extraction for job %s failed: %s", job_id, type(exc).__name__)
+            result = {"success": False, "error": "Codex extraction failed"}
+        try:
+            send_callback_with_retry(callback_url, {
+                "jobId": job_id,
+                "status": "complete" if result["success"] else "error",
+                "result": result,
+            })
+        except Exception:
+            logger.exception("Failed to send Codex extraction callback for job %s", job_id)
+        return
 
     try:
         # Create temporary MCP config for chrome-devtools
