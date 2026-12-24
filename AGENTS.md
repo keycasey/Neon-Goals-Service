@@ -19,4 +19,4 @@ Inspect controllers and DTOs before automating an endpoint. Do not rely on copie
 
 ## Deployment
 
-Deployment is automatic on pushes to `main` through `.github/workflows/deploy.yml`. The backend is tested and health-checked before the workflow continues; Gilbert receives an immutable Git archive under `~/.local/share/neon-goals/releases/`, and `current` changes only after dependencies and worker tests pass. Do not deploy from or clean Gilbert's development checkout. Do not SSH-deploy unless Casey explicitly authorizes emergency intervention. Verify both the workflow and backend/worker health checks.
+Deployment is automatic on pushes to `main` through `.github/workflows/deploy.yml`. The EC2 backend is tested and health-checked; when `NEON_WORKER_TARGET=omarchy`, Actions stages the exact trusted main worker archive on Omarchy. Staging does not activate the worker. Verify the backend workflow, the Omarchy release and service, and live worker requests. Do not SSH-deploy the backend without Casey's explicit emergency authorization.
