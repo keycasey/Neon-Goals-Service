@@ -8,7 +8,7 @@
 4. Never return, log, or pass Plaid access tokens to controllers, prompts, or clients.
 5. Worker-only routes require `X-Worker-Key`; browser/user routes require JWT or an explicitly documented agent-key guard.
 6. Do not manually deploy. Merges to `main` use the deployment workflow.
-7. Worker releases are immutable archives. Never deploy by stashing, pulling, or cleaning Gilbert's development checkout.
+7. Worker releases are immutable archives. Stage from trusted main and activate the verified release on Omarchy; do not deploy from a development checkout.
 
 ## Verification
 

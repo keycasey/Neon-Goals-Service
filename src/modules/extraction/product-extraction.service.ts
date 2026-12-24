@@ -30,7 +30,6 @@ type ExtractionResultWithMeta = ExtractionResult & {
 @Injectable()
 export class ProductExtractionService {
   private readonly logger = new Logger(ProductExtractionService.name);
-  private readonly workerUrl: string;
   private readonly backendUrl: string;
 
   constructor(
@@ -39,7 +38,6 @@ export class ProductExtractionService {
     private configService: ConfigService,
     private eventEmitter: EventEmitter2,
   ) {
-    this.workerUrl = this.configService.get<string>('WORKER_URL', 'http://gilbert:5000');
     this.backendUrl = this.configService.get<string>('BACKEND_URL', 'http://localhost:3001');
   }
 

@@ -1369,7 +1369,10 @@ export class ScraperService {
       throw new Error(`Job not found: ${goalId}`);
     }
 
-    const workerUrl = (process.env.WORKER_URL || 'http://gilbert:5000').replace(/\/$/, '');
+    const workerUrl = process.env.WORKER_URL?.replace(/\/$/, '');
+    if (!workerUrl) {
+      throw new Error('WORKER_URL is required to dispatch scraper jobs');
+    }
     const query = job.goal.itemData?.searchTerm || job.goal.title;
     const vehicleFilters = job.goal.itemData?.searchFilters || null;
     let retailerFilters = job.goal.itemData?.retailerFilters || null;
