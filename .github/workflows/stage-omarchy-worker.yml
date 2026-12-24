@@ -1,0 +1,22 @@
+name: Stage Omarchy worker
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  stage:
+    if: github.ref == 'refs/heads/main'
+    runs-on: self-hosted
+    timeout-minutes: 2
+    steps:
+      - name: Stage trusted main revision without activation
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
+          ssh -n -F /dev/null \
+            -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            -o ConnectTimeout=10 -i "$HOME/.ssh/neon-worker-omarchy" \
+            beast@omarchy "neon-stage $GITHUB_SHA"
