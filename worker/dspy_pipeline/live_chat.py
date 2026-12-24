@@ -6,7 +6,7 @@ from typing import Any, Iterable
 
 from .commands import extract_commands, extract_redirect_target
 from .config import DSPyConfig
-from .optimization import configure_dspy_models
+from .optimization import build_dspy_lm
 from .signatures import build_programs, build_signatures
 from .specialist_loop import normalize_specialist_prediction, run_specialist_loop
 
@@ -333,7 +333,13 @@ def _build_live_chat_content(prediction: Any) -> str:
 
 def run_live_chat(payload: dict[str, Any]) -> LiveChatResult:
     config = DSPyConfig.from_env()
-    dspy = configure_dspy_models(config)
+    dspy, lm = build_dspy_lm(config)
+    # FastAPI may dispatch simultaneous chat requests to different threads.
+    with dspy.context(lm=lm):
+        return _run_live_chat(payload, dspy)
+
+
+def _run_live_chat(payload: dict[str, Any], dspy: Any) -> LiveChatResult:
     signatures = build_signatures(dspy)
     programs = build_programs(dspy, signatures)
 
