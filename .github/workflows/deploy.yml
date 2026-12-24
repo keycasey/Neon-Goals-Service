@@ -14,7 +14,7 @@ jobs:
           NEON_WORKER_TARGET: ${{ vars.NEON_WORKER_TARGET }}
         run: |
           case "${NEON_WORKER_TARGET:-gilbert}" in
-            gilbert|omarchy) ;;
+            gilbert|omarchy|unchanged) ;;
             *) echo "::error::Invalid NEON_WORKER_TARGET"; exit 1 ;;
           esac
       - name: Deploy Service
@@ -155,6 +155,7 @@ jobs:
             exit 1
           }
           bun run plaid:clear-legacy-credentials
+      # The unchanged target leaves the serving worker alone during a staged cutover.
       - name: Deploy Gilbert Worker
         if: vars.NEON_WORKER_TARGET == '' || vars.NEON_WORKER_TARGET == 'gilbert'
         run: |
