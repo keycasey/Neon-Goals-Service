@@ -105,3 +105,9 @@ Every Prisma schema change must include a migration. CI proves the full history 
 ## Deployment
 
 Pushes to `main` run `.github/workflows/deploy.yml`: locked install, Prisma generation, tests/build, migrations, restart, health check, and worker deployment. Do not manually deploy unless explicitly approved for emergency recovery.
+
+### Google signup and login
+
+In [Google Cloud Auth Platform](https://console.cloud.google.com/auth/clients), create a **Web application** OAuth client and register the exact backend callback URI (production: `https://goals.keycasey.com/api/auth/google/callback`). Configure the consent screen audience; in testing mode, add the account as a test user. Set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_CALLBACK_URL` in the service environment. Keep the client secret out of the frontend and source control. `FRONTEND_URL` must point to the Neon UI.
+
+First sign-in creates an account from a verified Google identity. Returning users are matched by Google's account ID, not email. If an existing Neon account uses the same email, use its original sign-in method; Google sign-in does not automatically link it.

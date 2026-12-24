@@ -38,6 +38,9 @@ export class AuthService {
       });
 
       if (existingUserByEmail) {
+        if (existingUserByEmail.googleId) {
+          throw new ConflictException("Sign in with Google for this account");
+        }
         // Link GitHub account to existing email user
         user = await this.prisma.user.update({
           where: { email },
