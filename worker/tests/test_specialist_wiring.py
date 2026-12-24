@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -73,7 +74,7 @@ def test_live_chat_finance_path_passes_empty_tool_results() -> None:
 
     with (
         patch("dspy_pipeline.live_chat.DSPyConfig.from_env", return_value=SimpleNamespace()),
-        patch("dspy_pipeline.live_chat.configure_dspy_models", return_value=SimpleNamespace()),
+        patch("dspy_pipeline.live_chat.build_dspy_lm", return_value=(SimpleNamespace(context=lambda **_: nullcontext()), None)),
         patch("dspy_pipeline.live_chat.build_signatures", return_value={"finances": SimpleNamespace()}),
         patch(
             "dspy_pipeline.live_chat.build_programs",
@@ -122,7 +123,7 @@ def test_live_chat_finance_path_uses_follow_up_question_and_normalizes_metadata(
 
     with (
         patch("dspy_pipeline.live_chat.DSPyConfig.from_env", return_value=SimpleNamespace()),
-        patch("dspy_pipeline.live_chat.configure_dspy_models", return_value=SimpleNamespace()),
+        patch("dspy_pipeline.live_chat.build_dspy_lm", return_value=(SimpleNamespace(context=lambda **_: nullcontext()), None)),
         patch("dspy_pipeline.live_chat.build_signatures", return_value={"finances": SimpleNamespace()}),
         patch(
             "dspy_pipeline.live_chat.build_programs",
@@ -159,7 +160,7 @@ def test_live_chat_non_finance_specialists_skip_specialist_loop() -> None:
 
     with (
         patch("dspy_pipeline.live_chat.DSPyConfig.from_env", return_value=SimpleNamespace()),
-        patch("dspy_pipeline.live_chat.configure_dspy_models", return_value=SimpleNamespace()),
+        patch("dspy_pipeline.live_chat.build_dspy_lm", return_value=(SimpleNamespace(context=lambda **_: nullcontext()), None)),
         patch(
             "dspy_pipeline.live_chat.build_signatures",
             return_value={"items": SimpleNamespace(), "actions": SimpleNamespace()},

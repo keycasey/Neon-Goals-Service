@@ -70,16 +70,20 @@ def build_dspy_examples(records: list[dict[str, Any]]) -> list[Any]:
     return examples
 
 
-def configure_dspy_models(config: Any) -> Any:
+def build_dspy_lm(config: Any) -> tuple[Any, Any]:
     dspy = _require_dspy()
     lm_cls = getattr(dspy, "LM", None)
     if lm_cls is None:
         raise RuntimeError("Installed DSPy version does not expose LM.")
 
     if not config.openai_api_key:
-        raise RuntimeError("OPENAI_API_KEY is required for live DSPy optimization.")
+        raise RuntimeError("OPENAI_API_KEY is required for DSPy.")
 
-    lm = lm_cls(config.student_model, api_key=config.openai_api_key)
+    return dspy, lm_cls(config.student_model, api_key=config.openai_api_key)
+
+
+def configure_dspy_models(config: Any) -> Any:
+    dspy, lm = build_dspy_lm(config)
     if hasattr(dspy, "configure"):
         dspy.configure(lm=lm)
     return dspy
