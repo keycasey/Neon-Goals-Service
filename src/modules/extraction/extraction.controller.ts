@@ -17,28 +17,8 @@ import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { Request } from 'express';
 import { WorkerAuthGuard } from '../../common/guards/worker-auth.guard';
 import { SkipThrottle } from '@nestjs/throttler';
-import { IsBoolean, IsNumber, IsOptional, IsString, MaxLength, ValidateNested } from 'class-validator';
-import { Type } from 'class-transformer';
-
-class ExtractionResultDto {
-  @IsBoolean()
-  success: boolean;
-
-  @IsOptional() @IsString() @MaxLength(1000) name?: string;
-  @IsOptional() @IsNumber() price?: number;
-  @IsOptional() @IsString() @MaxLength(5000) imageUrl?: string;
-  @IsOptional() @IsString() @MaxLength(10) currency?: string;
-  @IsOptional() @IsString() @MaxLength(5000) error?: string;
-}
-
-class CallbackDto {
-  @IsString()
-  jobId: string;
-
-  @ValidateNested()
-  @Type(() => ExtractionResultDto)
-  result: ExtractionResultDto;
-}
+import { IsString, MaxLength } from 'class-validator';
+import { CallbackDto } from './extraction-callback.dto';
 
 class ProgressDto {
   @IsString()
