@@ -1,7 +1,12 @@
 import { z } from 'zod';
 
 const label = z.string().trim().min(1);
-const httpsUrl = z.string().url().refine(value => new URL(value).protocol === 'https:', 'HTTPS required');
+const httpsUrl = z.string().refine(value => {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && !url.username && !url.password;
+  } catch { return false; }
+}, 'HTTPS URL without credentials required');
 const worker = z.strictObject({
   id: label,
   displayName: label.refine(value => !/^discord\s+<?\d+>?$/i.test(value), 'Conversation labels are not worker names'),

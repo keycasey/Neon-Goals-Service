@@ -9,7 +9,7 @@ test('accepts OMB alone and keeps display-name collisions separate', () => {
   expect(ombWorkersV1.parse({ workers: [worker, { ...worker, id: 'p_other' }] }).workers).toHaveLength(2);
 });
 test('rejects incomplete art, route labels, duplicate IDs, and workers in an error state', () => {
-  for (const rows of [[{ ...worker, avatarUrl: undefined }], [{ ...worker, displayName: 'Discord 123456789' }], [worker, worker]]) {
+  for (const rows of [[{ ...worker, avatarUrl: undefined }], [{ ...worker, avatarUrl: 'not a URL' }], [{ ...worker, displayName: 'Discord 123456789' }], [worker, worker]]) {
     expect(ombWorkersV1.safeParse({ workers: rows }).success).toBe(false);
   }
   expect(teamV1.safeParse({ ...example, omb: { state: 'unavailable', workers: [worker] } }).success).toBe(false);
