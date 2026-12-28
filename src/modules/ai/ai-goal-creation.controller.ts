@@ -289,8 +289,25 @@ export class AiOverviewController {
     @Body() body: { message: string },
     @Res() res: Response,
   ) {
-    // Check rate limit (throws 429 if exceeded)
-    await this.rateLimitService.checkAndIncrement(userId);
+    const controller = new AbortController();
+    const { signal } = controller;
+    const onClose = () => {
+      if (!res.writableFinished) controller.abort();
+    };
+    res.once('close', onClose);
+    if (res.destroyed) onClose();
+
+    try {
+      // Keep rate-limit failures on Nest's normal HTTP error path.
+      await this.rateLimitService.checkAndIncrement(userId);
+      if (signal.aborted) return;
+      await this.writeOverviewStream(userId, body.message, res, signal);
+    } finally {
+      res.off('close', onClose);
+    }
+  }
+
+  private async writeOverviewStream(userId: string, message: string, res: Response, signal: AbortSignal) {
 
     // Set SSE headers
     res.setHeader('Content-Type', 'text/event-stream');
@@ -301,6 +318,7 @@ export class AiOverviewController {
     try {
       // Get or create the overview chat
       const chat = await this.chatsService.getOrCreateOverviewChat(userId);
+      if (signal.aborted) return;
 
       // Fetch user's active goals
       const goals = await this.prisma.goal.findMany({
@@ -318,13 +336,17 @@ export class AiOverviewController {
         orderBy: { createdAt: 'desc' },
       });
 
+      if (signal.aborted) return;
+
       // Stream response - pass through chunks from service (which routes to specialists as needed)
       for await (const chunk of this.openaiService.overviewChatStream(
         userId,
-        body.message,
+        message,
         goals,
         chat.id,
+        signal,
       )) {
+        if (signal.aborted || res.destroyed) return;
         res.write(`data: ${JSON.stringify(chunk)}\n\n`);
 
         if (chunk.done) {
@@ -332,7 +354,9 @@ export class AiOverviewController {
           return;
         }
       }
+      if (!signal.aborted && !res.destroyed) res.end();
     } catch (error) {
+      if (signal.aborted || res.destroyed) return;
       console.error('Stream error:', error);
       res.write(`data: ${JSON.stringify({ content: '', done: true, error: 'Stream error' })}\n\n`);
       res.end();

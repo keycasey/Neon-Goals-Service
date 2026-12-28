@@ -234,8 +234,8 @@ export class GoalsService {
     // Check if goal exists and belongs to user
     await this.findOne(id, userId);
 
-    const updated = await this.prisma.goal.update({
-      where: { id },
+    await this.prisma.goal.update({
+      where: { id, userId },
       data: {
         title: data.title,
         description: data.description,

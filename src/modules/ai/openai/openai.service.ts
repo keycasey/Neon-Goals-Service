@@ -207,8 +207,9 @@ export class OpenAIService implements OnModuleInit {
     message: string,
     goals: any[],
     chatId: string,
+    signal?: AbortSignal,
   ): AsyncGenerator<StreamChunk, void, unknown> {
-    yield* this.overviewChatService.overviewChatStream(userId, message, goals, chatId);
+    yield* this.overviewChatService.overviewChatStream(userId, message, goals, chatId, signal);
   }
 
   // ===========================================================================
@@ -233,6 +234,7 @@ export class OpenAIService implements OnModuleInit {
     categoryGoals: any[],
     chatId: string,
     agentContext?: AgentContext,
+    signal?: AbortSignal,
   ): Promise<ChatResponse> {
     return this.categoryChatService.categoryChat(
       userId,
@@ -241,6 +243,7 @@ export class OpenAIService implements OnModuleInit {
       categoryGoals,
       chatId,
       agentContext,
+      ...(signal ? [signal] as const : []),
     );
   }
 

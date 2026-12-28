@@ -192,37 +192,37 @@ export class OverviewChat extends BaseChatService {
     message: string,
     goals: any[],
     chatId: string,
+    signal?: AbortSignal,
   ): AsyncGenerator<StreamChunk, void, unknown> {
+    if (signal?.aborted) return;
     if (this.dspyWorkerService?.isAvailable()) {
-      const dspyStreamKey = `overview_${userId}_${Date.now()}`;
-      const dspyController = this.registerStream(dspyStreamKey);
       try {
         const dspyStream = await this.tryDspyOverviewChatStream(
           userId,
           message,
           goals,
           chatId,
-          dspyController.signal,
+          signal,
         );
         if (dspyStream) {
           yield* dspyStream;
           return;
         }
       } catch (error) {
+        if (signal?.aborted) return;
         if (this.isAbortError(error)) {
           this.logger.log('DSPy overview stream aborted by user');
           yield { content: '', done: true };
           return;
         }
         this.logger.warn(`DSPy overview stream failed, falling back: ${error instanceof Error ? error.message : error}`);
-      } finally {
-        this.unregisterStream(dspyStreamKey);
       }
     }
 
     // Route finance questions to the wealth advisor (non-streaming fallback)
     if (this.detectFinanceIntent(message, goals)) {
-      const result = await this.trySpecialistRouting(userId, message, chatId, 'finances');
+      const result = await this.trySpecialistRouting(userId, message, chatId, 'finances', signal);
+      if (signal?.aborted) return;
       if (result) {
         yield { content: '*Consulting your Wealth Advisor...*\n\n', done: false };
         // Strip the routing indicator since we already yielded it
@@ -239,7 +239,8 @@ export class OverviewChat extends BaseChatService {
 
     // Route item-related queries to the items specialist
     if (this.detectItemsIntent(message, goals)) {
-      const result = await this.trySpecialistRouting(userId, message, chatId, 'items');
+      const result = await this.trySpecialistRouting(userId, message, chatId, 'items', signal);
+      if (signal?.aborted) return;
       if (result) {
         yield { content: '*Consulting your Items Specialist...*\n\n', done: false };
         // Strip the routing indicator since we already yielded it
@@ -263,13 +264,14 @@ export class OverviewChat extends BaseChatService {
     }
 
     const threadId = `overview_${userId}`;
-    const streamKey = `overview_${userId}_${Date.now()}`;
 
     // Check if we need to summarize before processing this message
     const shouldSummarize = await this.threadService.shouldSummarize(chatId);
+    if (signal?.aborted) return;
     if (shouldSummarize) {
       this.logger.log(`Triggering summarization for chat ${chatId}`);
-      await this.threadService.summarizeChat(chatId);
+      await this.threadService.summarizeChat(chatId, signal);
+      if (signal?.aborted) return;
       // Clear the in-memory history to force reload with summaries
       this.threadHistories.delete(threadId);
     }
@@ -278,22 +280,20 @@ export class OverviewChat extends BaseChatService {
     let history = this.threadHistories.get(threadId);
     if (!history) {
       const messages = await this.threadService.loadThreadHistory(threadId, userId, chatId);
-      history = { messages };
+      if (signal?.aborted) return;
+      history = this.threadHistories.get(threadId) ?? { messages };
       this.threadHistories.set(threadId, history);
     }
 
-    // Create abort controller for this stream
-    const controller = this.registerStream(streamKey);
-
     try {
       const model = await this.aiModelsService.getModelForUser(userId);
-      // Add user message
-      history.messages.push({ role: 'user', content: message });
+      if (signal?.aborted) return;
 
       // Create messages with goal context
       const messages: ChatCompletionMessageParam[] = [
         { role: 'system', content: this.promptsService.getOverviewSystemPrompt(goals, model.id) },
         ...history.messages,
+        { role: 'user', content: message },
       ];
 
       const stream = await this.openai.chat.completions.create({
@@ -301,12 +301,13 @@ export class OverviewChat extends BaseChatService {
         messages,
         stream: true,
       }, {
-        signal: controller.signal,
+        signal,
       });
 
       let fullContent = '';
 
       for await (const chunk of stream) {
+        if (signal?.aborted) return;
         const delta = chunk.choices[0]?.delta?.content || '';
         if (delta) {
           fullContent += delta;
@@ -314,6 +315,7 @@ export class OverviewChat extends BaseChatService {
         }
       }
 
+      if (signal?.aborted) return;
       // Parse commands from the full response
       const commands = this.commandParserService.sanitizeCommands(
         this.commandParserService.parseCommands(fullContent),
@@ -347,23 +349,24 @@ export class OverviewChat extends BaseChatService {
         };
       }
 
-      // Add assistant response to history
-      history.messages.push({ role: 'assistant', content: fullContent });
-
       // Save messages to database with chatId and metadata
       await this.threadService.saveMessages(threadId, userId, [
         { role: 'user', content: message },
         { role: 'assistant', content: fullContent, metadata: assistantMetadata },
       ], chatId);
 
+      if (signal?.aborted) return;
+      history.messages.push({ role: 'user', content: message }, { role: 'assistant', content: fullContent });
       yield finalChunk;
     } catch (error) {
+      if (signal?.aborted) return;
       if (this.isAbortError(error)) {
         this.logger.log('Stream aborted by user');
         yield { content: '', done: true };
         return;
       }
-      const unavailableResponse = await this.persistUnavailableResponseIfQuotaError(userId, message, chatId, history, error);
+      const unavailableResponse = await this.persistUnavailableResponseIfQuotaError(userId, message, chatId, history, error, signal);
+      if (signal?.aborted) return;
       if (unavailableResponse) {
         yield { content: unavailableResponse.content, done: false };
         yield { content: '', done: true, error: unavailableResponse.error };
@@ -371,9 +374,6 @@ export class OverviewChat extends BaseChatService {
       }
       this.logger.error('Overview chat stream error:', error);
       throw error;
-    } finally {
-      // Clean up abort controller
-      this.unregisterStream(streamKey);
     }
   }
 
@@ -387,8 +387,9 @@ export class OverviewChat extends BaseChatService {
     chatId: string,
     history: ThreadHistory,
     error: any,
+    signal?: AbortSignal,
   ): Promise<ChatResponse | null> {
-    if (!this.isQuotaError(error)) {
+    if (signal?.aborted || !this.isQuotaError(error)) {
       return null;
     }
 
@@ -399,11 +400,14 @@ export class OverviewChat extends BaseChatService {
     };
 
     const threadId = `overview_${userId}`;
-    history.messages.push({ role: 'assistant', content });
     await this.threadService.saveMessages(threadId, userId, [
       { role: 'user', content: message },
       { role: 'assistant', content, metadata },
     ], chatId);
+
+    if (signal?.aborted) return null;
+    if (signal) history.messages.push({ role: 'user', content: message });
+    history.messages.push({ role: 'assistant', content });
 
     return {
       content,
@@ -427,6 +431,7 @@ export class OverviewChat extends BaseChatService {
     message: string,
     chatId: string,
     specialist: string,
+    signal?: AbortSignal,
   ): Promise<ChatResponse> {
     const threadId = `overview_${userId}`;
 
@@ -434,7 +439,8 @@ export class OverviewChat extends BaseChatService {
     let history = this.threadHistories.get(threadId);
     if (!history) {
       const messages = await this.threadService.loadThreadHistory(threadId, userId, chatId);
-      history = { messages };
+      signal?.throwIfAborted();
+      history = this.threadHistories.get(threadId) ?? { messages };
       this.threadHistories.set(threadId, history);
     }
 
@@ -458,8 +464,10 @@ export class OverviewChat extends BaseChatService {
         specialist,
         message,
         contextSummary,
+        signal,
       );
 
+      signal?.throwIfAborted();
       // Prepend routing indicator to response
       const content = `*${config.indicator}*\n\n${result.content}`;
 
@@ -494,6 +502,7 @@ export class OverviewChat extends BaseChatService {
 
       return response;
     } catch (error: any) {
+      signal?.throwIfAborted();
       this.logger.error(`Specialist routing failed: ${error.message}`);
       throw error;
     }
@@ -504,6 +513,7 @@ export class OverviewChat extends BaseChatService {
     message: string,
     chatId: string,
     specialist: string,
+    signal?: AbortSignal,
   ): Promise<ChatResponse | null> {
     if (!this.agentRoutingService) {
       this.logger.warn(`AgentRoutingService not available for ${specialist}; falling back to overview handling`);
@@ -511,8 +521,9 @@ export class OverviewChat extends BaseChatService {
     }
 
     try {
-      return await this.handleSpecialistRouting(userId, message, chatId, specialist);
+      return await this.handleSpecialistRouting(userId, message, chatId, specialist, signal);
     } catch (error: any) {
+      signal?.throwIfAborted();
       this.logger.warn(
         `Specialist routing failed for ${specialist}; falling back to overview handling: ${error.message}`,
       );
@@ -549,7 +560,8 @@ export class OverviewChat extends BaseChatService {
     if (!this.dspyWorkerService?.isAvailable()) {
       return null;
     }
-    const persistedMessages = await this.buildDspyOverviewRecentMessages(userId, message, chatId);
+    const persistedMessages = await this.buildDspyOverviewRecentMessages(userId, message, chatId, signal);
+    signal?.throwIfAborted();
     const request = {
       chatType: 'overview' as const,
       userMessage: message,
@@ -565,6 +577,7 @@ export class OverviewChat extends BaseChatService {
       let finalChunk: StreamChunk | null = null;
 
       for await (const chunk of self.dspyWorkerService.buildStreamChunks(request, signal)) {
+        if (signal?.aborted) return;
         if (chunk.content) {
           fullContent += chunk.content;
         }
@@ -588,8 +601,10 @@ export class OverviewChat extends BaseChatService {
               awaitingConfirmation: chunk.awaitingConfirmation,
               proposalType: chunk.proposalType,
             },
+            signal,
           );
 
+          if (signal?.aborted) return;
           if (persistedResponse) {
             yield {
               ...chunk,
@@ -602,6 +617,7 @@ export class OverviewChat extends BaseChatService {
         yield chunk;
       }
 
+      if (signal?.aborted) return;
       if (!finalChunk) {
         throw new Error('DSPy worker stream completed without a terminal chunk');
       }
@@ -612,20 +628,24 @@ export class OverviewChat extends BaseChatService {
     userId: string,
     message: string,
     chatId: string,
+    signal?: AbortSignal,
   ): Promise<any[]> {
     const threadId = `overview_${userId}`;
 
     const shouldSummarize = await this.threadService.shouldSummarize(chatId);
+    signal?.throwIfAborted();
     if (shouldSummarize) {
       this.logger.log(`Triggering summarization for chat ${chatId}`);
-      await this.threadService.summarizeChat(chatId);
+      await this.threadService.summarizeChat(chatId, signal);
+      signal?.throwIfAborted();
       this.threadHistories.delete(threadId);
     }
 
     let history = this.threadHistories.get(threadId);
     if (!history) {
       const messages = await this.threadService.loadThreadHistory(threadId, userId, chatId);
-      history = { messages };
+      signal?.throwIfAborted();
+      history = this.threadHistories.get(threadId) ?? { messages };
       this.threadHistories.set(threadId, history);
     }
 
@@ -656,15 +676,18 @@ export class OverviewChat extends BaseChatService {
     message: string,
     chatId: string,
     chatResponse: ChatResponse,
+    signal?: AbortSignal,
   ): Promise<ChatResponse | null> {
     const threadId = `overview_${userId}`;
     let history = this.threadHistories.get(threadId);
     if (!history) {
       const messages = await this.threadService.loadThreadHistory(threadId, userId, chatId);
-      history = { messages };
+      signal?.throwIfAborted();
+      history = this.threadHistories.get(threadId) ?? { messages };
       this.threadHistories.set(threadId, history);
     }
 
+    signal?.throwIfAborted();
     const commands = this.commandParserService.sanitizeCommands(chatResponse.commands || []);
     const confirmableCommands = this.commandParserService.getCommandsRequiringConfirmation(commands);
     const goalPreview =

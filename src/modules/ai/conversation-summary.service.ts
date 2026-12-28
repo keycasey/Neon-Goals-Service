@@ -66,7 +66,7 @@ export class ConversationSummaryService implements OnModuleInit {
    * Summarize messages since the last summary and store the result
    * Updates ChatState.summaryCursor and lastSummaryId
    */
-  async summarizeChat(chatId: string): Promise<void> {
+  async summarizeChat(chatId: string, signal?: AbortSignal): Promise<void> {
     this.logger.log(`Starting summarization for chat ${chatId}`);
 
     const chat = await this.prisma.chatState.findUnique({
@@ -98,7 +98,8 @@ export class ConversationSummaryService implements OnModuleInit {
       .join('\n\n');
 
     // Generate summary using OpenAI
-    const summary = await this.generateSummary(chat.userId, conversationText);
+    const summary = await this.generateSummary(chat.userId, conversationText, signal);
+    signal?.throwIfAborted();
 
     // Store summary in database
     const savedSummary = await this.prisma.conversationSummary.create({
@@ -126,9 +127,10 @@ export class ConversationSummaryService implements OnModuleInit {
   /**
    * Generate a summary of the conversation using OpenAI
    */
-  private async generateSummary(userId: string, conversationText: string): Promise<string> {
+  private async generateSummary(userId: string, conversationText: string, signal?: AbortSignal): Promise<string> {
     const model = await this.aiModelsService.getModelForUser(userId);
 
+    signal?.throwIfAborted();
     const response = await this.openai.chat.completions.create({
       model: model.apiModel,
       messages: [
@@ -142,7 +144,7 @@ export class ConversationSummaryService implements OnModuleInit {
         },
       ],
       max_tokens: 1000,
-    });
+    }, { signal });
 
     return response.choices[0]?.message?.content || 'Summary generation failed';
   }

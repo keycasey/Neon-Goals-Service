@@ -1,9 +1,5 @@
 import { describe, expect, it, mock } from 'bun:test';
 
-mock.module('express', () => ({
-  Response: class Response {},
-}));
-
 const createController = async () => {
   const { SpecialistController } = await import('./specialist.controller');
   const categoryChat = mock(async () => ({

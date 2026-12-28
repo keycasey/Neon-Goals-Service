@@ -16,8 +16,11 @@ describe('ScraperService vehicle post filters', () => {
     const service = new ScraperService(prisma, {} as any, {} as any);
 
     expect(await service.getNextPendingJob()).toBeNull();
+    expect(prisma.scrapeJob.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: { status: 'pending', attempts: { lt: 3 }, goal: { status: { not: 'backlog' } } },
+    }));
     expect(prisma.scrapeJob.updateMany).toHaveBeenCalledWith({
-      where: { id: 10, status: 'pending' },
+      where: { id: 10, status: 'pending', goal: { status: { not: 'backlog' } } },
       data: { status: 'running' },
     });
   });

@@ -1,3 +1,8 @@
+import { WorkroomAgentReadsController } from '../workroom/workroom-agent-reads.controller';
+import { ProjectLinksController } from './project-links.controller';
+import { ConfigService } from '@nestjs/config';
+import { ombCandidates } from './omb-candidates';
+import { TEAM_CANDIDATES, TeamAccessController } from './team-access.controller';
 import { Module } from '@nestjs/common';
 import { GoalsModule } from '../goals/goals.module';
 import { McpAuthGuard } from './mcp-auth.guard';
@@ -10,7 +15,9 @@ import { TodosModule } from '../todos/todos.module';
 
 @Module({
   imports: [GoalsModule, AuthModule, WishlistModule, TodosModule],
-  controllers: [McpController, McpOAuthController],
-  providers: [McpAuthGuard, McpServerFactory],
+  controllers: [McpController, McpOAuthController, TeamAccessController, ProjectLinksController, WorkroomAgentReadsController],
+  providers: [McpAuthGuard, McpServerFactory,
+    { provide: TEAM_CANDIDATES, inject: [ConfigService], useFactory: ombCandidates },
+  ],
 })
 export class McpModule {}

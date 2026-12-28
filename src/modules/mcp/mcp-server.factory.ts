@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod/v4';
 import { GoalApplicationService } from '../goals/application/goal-application.service';
+import { publicGoalStatuses } from '../goals/application/goal-contract.types';
 import { McpPrincipal } from './mcp-auth.guard';
 import { WishlistService } from '../wishlist/wishlist.service';
 import { TodosService } from '../todos/todos.service';
@@ -116,49 +117,59 @@ export class McpServerFactory {
       { name: 'neon-goals', version: '1.0.0' },
       { maxToolInputElements: 500 },
     );
+    const actor = principal.teamAccess ?? principal.userId;
     const canRead = principal.scopes.includes('goals:read') || principal.scopes.includes('goals:write');
     const canWrite = principal.scopes.includes('goals:write');
 
     if (canRead) {
       server.registerTool('list_goals', {
         title: 'List goals',
-        description: 'List compact summaries of goals owned by the authenticated Neon Goals user.',
+        description: 'List compact summaries of goals visible to this connection.',
         inputSchema: z.object({
           type: z.enum(['item', 'finance', 'action', 'group']).optional(),
-          status: z.enum(['active', 'completed', 'archived']).optional(),
+          status: z.enum(publicGoalStatuses).optional(),
           updatedAfter: dateTime.optional(),
           limit: z.number().int().min(1).max(50).optional(),
           cursor: z.string().max(2000).optional(),
         }).strict(),
         annotations: { readOnlyHint: true, openWorldHint: false },
-      }, async (input) => toolResult(await this.goals.listGoals(principal.userId, input as any)));
+      }, async (input) => toolResult(await this.goals.listGoals(actor, input as any)));
 
       server.registerTool('get_goal', {
         title: 'Get goal',
-        description: 'Read one complete goal owned by the authenticated Neon Goals user.',
+        description: 'Read a goal visible to this connection.',
         inputSchema: z.object({ goalId: id }).strict(),
         annotations: { readOnlyHint: true, openWorldHint: false },
-      }, async ({ goalId }) => toolResult(await this.goals.getGoal(principal.userId, goalId)));
+      }, async ({ goalId }) => toolResult(await this.goals.getGoal(actor, goalId)));
 
-      server.registerTool('list_wishlist_items', {
-        title: 'List wishlist items',
-        description: 'List the authenticated Neon Goals user’s to-buy ideas and purchase status.',
-        inputSchema: z.object({}).strict(),
-        annotations: { readOnlyHint: true, openWorldHint: false },
-      }, async () => toolResult({
-        schemaVersion: '1',
-        items: await this.wishlist.findAll(principal.userId),
-      }));
+      if (principal.teamAccess) {
+        const { teamId, memberId, role } = principal.teamAccess;
+        server.registerTool('get_team_goal_context', {
+          description: 'Read your authenticated team member ID and role. Use memberId when claiming a goal.',
+          inputSchema: z.object({}).strict(),
+          annotations: { readOnlyHint: true, openWorldHint: false },
+        }, async () => toolResult({ schemaVersion: '1', teamId, memberId, role }));
+      } else {
+        server.registerTool('list_wishlist_items', {
+          title: 'List wishlist items',
+          description: 'List the authenticated Neon Goals user’s to-buy ideas and purchase status.',
+          inputSchema: z.object({}).strict(),
+          annotations: { readOnlyHint: true, openWorldHint: false },
+        }, async () => toolResult({
+          schemaVersion: '1',
+          items: await this.wishlist.findAll(principal.userId),
+        }));
 
-      server.registerTool('list_todos', {
-        title: 'List todos',
-        description: 'List lightweight actions owned by the authenticated Neon Goals user.',
-        inputSchema: z.object({ status: z.enum(['active', 'completed', 'archived']).optional() }).strict(),
-        annotations: { readOnlyHint: true, openWorldHint: false },
-      }, async ({ status }) => toolResult({
-        schemaVersion: '1',
-        todos: await this.todos.findAll(principal.userId, status),
-      }));
+        server.registerTool('list_todos', {
+          title: 'List todos',
+          description: 'List lightweight actions owned by the authenticated Neon Goals user.',
+          inputSchema: z.object({ status: z.enum(['active', 'completed', 'archived']).optional() }).strict(),
+          annotations: { readOnlyHint: true, openWorldHint: false },
+        }, async ({ status }) => toolResult({
+          schemaVersion: '1',
+          todos: await this.todos.findAll(principal.userId, status),
+        }));
+      }
     }
 
     if (canWrite) {
@@ -167,54 +178,67 @@ export class McpServerFactory {
         description: 'Immediately create a Neon Goals goal. The client handles any conversational confirmation. clientRequestId makes retries safe.',
         inputSchema: createGoalSchema,
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-      }, async (input) => toolResult(await this.goals.createGoal(principal.userId, input as any)));
+      }, async (input) => toolResult(await this.goals.createGoal(actor, input as any)));
 
-      server.registerTool('create_wishlist_item', {
-        title: 'Create wishlist item',
-        description: 'Immediately capture a low-commitment to-buy item without starting product research. The client handles conversational confirmation; clientRequestId makes retries safe.',
-        inputSchema: z.object({
-          title: z.string().trim().min(1).max(200),
-          notes: z.string().trim().max(5000).optional(),
-          targetBudget: z.number().nonnegative().optional(),
-          currency: z.string().regex(/^[A-Z]{3}$/).optional(),
-          priority: z.enum(['someday', 'interested', 'soon']).optional(),
-          earliestPurchaseDate: z.string().date().optional(),
-          clientRequestId: id,
-        }).strict(),
-        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-      }, async ({ clientRequestId, ...input }) => toolResult(
-        await this.wishlist.createFromMcp(principal.userId, input, clientRequestId),
-      ));
+      if (principal.teamAccess) {
+        const teamAccess = principal.teamAccess;
+        server.registerTool('assign_goal', {
+          description: 'Claim or release your own team goal as a worker; orchestrators may assign to any active member of their team.',
+          inputSchema: z.object({ goalId: id, memberId: id.nullable(), clientRequestId: id }).strict(),
+          annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+        }, async input => {
+          if (input.memberId === undefined) throw new Error('memberId is required; use null to clear');
+          return toolResult(await this.goals.assignTeamGoal(teamAccess, { ...input, memberId: input.memberId }));
+        });
+      } else {
+        server.registerTool('create_wishlist_item', {
+          title: 'Create wishlist item',
+          description: 'Immediately capture a low-commitment to-buy item without starting product research. The client handles conversational confirmation; clientRequestId makes retries safe.',
+          inputSchema: z.object({
+            title: z.string().trim().min(1).max(200),
+            notes: z.string().trim().max(5000).optional(),
+            targetBudget: z.number().nonnegative().optional(),
+            currency: z.string().regex(/^[A-Z]{3}$/).optional(),
+            priority: z.enum(['someday', 'interested', 'soon']).optional(),
+            earliestPurchaseDate: z.string().date().optional(),
+            clientRequestId: id,
+          }).strict(),
+          annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+        }, async ({ clientRequestId, ...input }) => toolResult(
+          await this.wishlist.createFromMcp(principal.userId, input, clientRequestId),
+        ));
 
-      server.registerTool('create_todo', {
-        title: 'Create todo',
-        description: 'Immediately capture a lightweight action that does not need full goal structure. clientRequestId makes retries safe.',
-        inputSchema: z.object({
-          title: z.string().trim().min(1).max(200),
-          notes: z.string().trim().max(5000).optional(),
-          clientRequestId: id,
-        }).strict(),
-        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-      }, async ({ clientRequestId, ...input }) => toolResult(
-        await this.todos.createFromMcp(principal.userId, input, clientRequestId),
-      ));
+        server.registerTool('create_todo', {
+          title: 'Create todo',
+          description: 'Immediately capture a lightweight action that does not need full goal structure. clientRequestId makes retries safe.',
+          inputSchema: z.object({
+            title: z.string().trim().min(1).max(200),
+            notes: z.string().trim().max(5000).optional(),
+            clientRequestId: id,
+          }).strict(),
+          annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+        }, async ({ clientRequestId, ...input }) => toolResult(
+          await this.todos.createFromMcp(principal.userId, input, clientRequestId),
+        ));
 
-      server.registerTool('update_todo', {
-        title: 'Update todo',
-        description: 'Edit a todo or explicitly set it active, completed, or archived. Archived todos can be restored.',
-        inputSchema: z.object({
-          todoId: id,
-          title: z.string().trim().min(1).max(200).optional(),
-          notes: z.string().trim().max(5000).nullable().optional(),
-          status: z.enum(['active', 'completed', 'archived']).optional(),
-          clientRequestId: id,
-        }).strict().refine((value) => value.title !== undefined || value.notes !== undefined || value.status !== undefined, {
-          message: 'title, notes, or status is required',
-        }),
-        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-      }, async ({ todoId, clientRequestId, ...input }) => toolResult(
-        await this.todos.updateFromMcp(principal.userId, todoId, input, clientRequestId),
-      ));
+        server.registerTool('update_todo', {
+          title: 'Update todo',
+          description: 'Edit a todo or explicitly set it active, completed, or archived. Archived todos can be restored.',
+          inputSchema: z.object({
+            todoId: id,
+            title: z.string().trim().min(1).max(200).optional(),
+            notes: z.string().trim().max(5000).nullable().optional(),
+            status: z.enum(['active', 'completed', 'archived']).optional(),
+            clientRequestId: id,
+          }).strict().refine((value) => value.title !== undefined || value.notes !== undefined || value.status !== undefined, {
+            message: 'title, notes, or status is required',
+          }),
+          annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+        }, async ({ todoId, clientRequestId, ...input }) => toolResult(
+          await this.todos.updateFromMcp(principal.userId, todoId, input, clientRequestId),
+        ));
+
+      }
 
       server.registerTool('update_goal', {
         title: 'Update goal',
@@ -230,7 +254,7 @@ export class McpServerFactory {
           expectedUpdatedAt: dateTime.optional(),
         }).strict(),
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-      }, async (input) => toolResult(await this.goals.updateGoal(principal.userId, input)));
+      }, async (input) => toolResult(await this.goals.updateGoal(actor, input)));
 
       server.registerTool('set_goal_status', {
         title: 'Set goal status',
@@ -242,14 +266,14 @@ export class McpServerFactory {
           expectedUpdatedAt: dateTime.optional(),
         }).strict(),
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-      }, async (input) => toolResult(await this.goals.setGoalStatus(principal.userId, input)));
+      }, async (input) => toolResult(await this.goals.setGoalStatus(actor, input)));
 
       server.registerTool('add_goal_task', {
         title: 'Add goal task',
         description: 'Add a task to an action goal and return the updated goal.',
         inputSchema: z.object({ goalId: id, title: z.string().min(1).max(500), clientRequestId: id }).strict(),
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-      }, async (input) => toolResult(await this.goals.addGoalTask(principal.userId, input)));
+      }, async (input) => toolResult(await this.goals.addGoalTask(actor, input)));
 
       server.registerTool('update_goal_task', {
         title: 'Update goal task',
@@ -265,14 +289,14 @@ export class McpServerFactory {
           message: 'title or completed is required',
         }),
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-      }, async (input) => toolResult(await this.goals.updateGoalTask(principal.userId, input)));
+      }, async (input) => toolResult(await this.goals.updateGoalTask(actor, input)));
 
       server.registerTool('remove_goal_task', {
         title: 'Remove goal task',
         description: 'Permanently remove one task from an action goal. Prefer updating it unless removal is intended.',
         inputSchema: z.object({ goalId: id, taskId: id, clientRequestId: id }).strict(),
         annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
-      }, async (input) => toolResult(await this.goals.removeGoalTask(principal.userId, input)));
+      }, async (input) => toolResult(await this.goals.removeGoalTask(actor, input)));
     }
 
     return server;

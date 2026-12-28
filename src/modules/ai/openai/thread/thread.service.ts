@@ -323,10 +323,10 @@ export class ThreadService {
    *
    * @param chatId - The chat ID to summarize
    */
-  async summarizeChat(chatId: string): Promise<void> {
+  async summarizeChat(chatId: string, signal?: AbortSignal): Promise<void> {
     if (!this.summaryService) {
       return;
     }
-    return this.summaryService.summarizeChat(chatId);
+    return this.summaryService.summarizeChat(chatId, signal);
   }
 }

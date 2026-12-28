@@ -46,7 +46,7 @@ export class DspyWorkerService {
     return !!this.workerUrl;
   }
 
-  async generateChat(request: DspyChatRequest): Promise<DspyWorkerChatResponse> {
+  async generateChat(request: DspyChatRequest, signal?: AbortSignal): Promise<DspyWorkerChatResponse> {
     if (!this.isAvailable()) {
       throw new Error('DSPy worker URL is not configured');
     }
@@ -62,7 +62,7 @@ export class DspyWorkerService {
           'X-Worker-Key': this.workerApiKey,
         },
         body: JSON.stringify(request),
-        signal: controller.signal,
+        signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
       });
 
       if (!response.ok) {
@@ -76,10 +76,11 @@ export class DspyWorkerService {
     }
   }
 
-  async tryGenerateChat(request: DspyChatRequest): Promise<DspyWorkerChatResponse | null> {
+  async tryGenerateChat(request: DspyChatRequest, signal?: AbortSignal): Promise<DspyWorkerChatResponse | null> {
     try {
-      return await this.generateChat(request);
+      return await this.generateChat(request, signal);
     } catch (error) {
+      signal?.throwIfAborted();
       this.logger.warn(`DSPy worker unavailable, using fallback: ${error instanceof Error ? error.message : error}`);
       return null;
     }
@@ -147,6 +148,7 @@ export class DspyWorkerService {
         }
       }
     } finally {
+      await reader.cancel().catch(() => {});
       reader.releaseLock();
     }
   }

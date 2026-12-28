@@ -80,7 +80,9 @@ export class CategoryChat extends BaseChatService {
     categoryGoals: any[],
     chatId: string,
     agentContext?: AgentContext,
+    signal?: AbortSignal,
   ): Promise<ChatResponse> {
+    signal?.throwIfAborted();
     if (categoryId === 'finances') {
       const workerResponse = await this.getDspyCategoryWorkerResponse(
         userId,
@@ -88,6 +90,7 @@ export class CategoryChat extends BaseChatService {
         message,
         categoryGoals,
         chatId,
+        signal,
       );
 
       if (!workerResponse) {
@@ -95,7 +98,7 @@ export class CategoryChat extends BaseChatService {
       }
 
       const chatResponse = buildDspyChatResponse(workerResponse);
-      return this.persistDspyCategoryResponse(userId, message, chatId, chatResponse, categoryId);
+      return this.persistDspyCategoryResponse(userId, message, chatId, chatResponse, categoryId, signal);
     }
 
     const dspyResponse = await this.tryDspyCategoryChat(
@@ -104,6 +107,7 @@ export class CategoryChat extends BaseChatService {
       message,
       categoryGoals,
       chatId,
+      signal,
     );
     if (dspyResponse) {
       return dspyResponse;
@@ -113,9 +117,11 @@ export class CategoryChat extends BaseChatService {
 
     // Check if we need to summarize before processing this message
     const shouldSummarize = await this.threadService.shouldSummarize(chatId);
+    signal?.throwIfAborted();
     if (shouldSummarize) {
       this.logger.log(`Triggering summarization for chat ${chatId}`);
-      await this.threadService.summarizeChat(chatId);
+      await this.threadService.summarizeChat(chatId, signal);
+      signal?.throwIfAborted();
       this.threadHistories.delete(threadId);
     }
 
@@ -123,9 +129,14 @@ export class CategoryChat extends BaseChatService {
     let history = this.threadHistories.get(threadId);
     if (!history) {
       const messages = await this.threadService.loadThreadHistory(threadId, userId, chatId);
-      history = { messages };
+      signal?.throwIfAborted();
+      history = this.threadHistories.get(threadId) ?? { messages };
       this.threadHistories.set(threadId, history);
     }
+
+    const cachedHistory = history;
+    const initialLength = history.messages.length;
+    if (signal) history = { ...history, messages: [...history.messages] };
 
     try {
       const model = await this.aiModelsService.getModelForUser(userId);
@@ -135,6 +146,7 @@ export class CategoryChat extends BaseChatService {
       // Get specialist prompt and build system prompt
       const systemPrompt = await this.buildSystemPrompt(userId, categoryId, categoryGoals, model.id);
 
+      signal?.throwIfAborted();
       // Create messages
       const messages: ChatCompletionMessageParam[] = [
         { role: 'system', content: systemPrompt },
@@ -149,7 +161,8 @@ export class CategoryChat extends BaseChatService {
         messages,
         tools,
         tool_choice: tools ? 'auto' : undefined,
-      });
+      }, { signal });
+      signal?.throwIfAborted();
 
       // Handle tool calls if present
       let assistantMessage = response.choices[0]?.message;
@@ -164,6 +177,7 @@ export class CategoryChat extends BaseChatService {
         );
         finalContent = toolResult.finalContent;
 
+        signal?.throwIfAborted();
         // Make follow-up request with tool results
         const followUpMessages: ChatCompletionMessageParam[] = [
           { role: 'system', content: systemPrompt },
@@ -173,7 +187,8 @@ export class CategoryChat extends BaseChatService {
         const followUpResponse = await this.openai.chat.completions.create({
           model: model.apiModel,
           messages: followUpMessages,
-        });
+        }, { signal });
+        signal?.throwIfAborted();
 
         finalContent = followUpResponse.choices[0]?.message?.content || '';
       }
@@ -217,6 +232,8 @@ export class CategoryChat extends BaseChatService {
         { role: 'assistant', content: finalContent, metadata: assistantMetadata },
       ], chatId, messageOptions);
 
+      signal?.throwIfAborted();
+      if (signal) cachedHistory.messages.push(...history.messages.slice(initialLength));
       const apiResponse: ChatResponse = {
         content: this.commandParserService.cleanCommandsFromContent(finalContent),
         commands,
@@ -231,6 +248,7 @@ export class CategoryChat extends BaseChatService {
 
       return apiResponse;
     } catch (error) {
+      signal?.throwIfAborted();
       this.logger.error(`Category chat error (${categoryId}):`, error);
       throw error;
     }
@@ -491,6 +509,7 @@ export class CategoryChat extends BaseChatService {
     message: string,
     categoryGoals: any[],
     chatId: string,
+    signal?: AbortSignal,
   ): Promise<ChatResponse | null> {
     if (!this.dspyWorkerService?.isAvailable()) {
       return null;
@@ -502,13 +521,14 @@ export class CategoryChat extends BaseChatService {
       message,
       categoryGoals,
       chatId,
+      signal,
     );
     if (!workerResponse) {
       return null;
     }
 
     const chatResponse = buildDspyChatResponse(workerResponse);
-    return this.persistDspyCategoryResponse(userId, message, chatId, chatResponse, categoryId);
+    return this.persistDspyCategoryResponse(userId, message, chatId, chatResponse, categoryId, signal);
   }
 
   private async tryDspyCategoryChatStream(
@@ -590,13 +610,16 @@ export class CategoryChat extends BaseChatService {
     categoryId: string,
     message: string,
     chatId: string,
+    signal?: AbortSignal,
   ): Promise<any[]> {
     const threadId = `category_${categoryId}_${userId}`;
 
     const shouldSummarize = await this.threadService.shouldSummarize(chatId);
+    signal?.throwIfAborted();
     if (shouldSummarize) {
       this.logger.log(`Triggering summarization for chat ${chatId}`);
-      await this.threadService.summarizeChat(chatId);
+      await this.threadService.summarizeChat(chatId, signal);
+      signal?.throwIfAborted();
       this.threadHistories.delete(threadId);
     }
 
@@ -617,13 +640,16 @@ export class CategoryChat extends BaseChatService {
     message: string,
     categoryGoals: any[],
     chatId: string,
+    signal?: AbortSignal,
   ): Promise<DspyWorkerChatResponse | null> {
     const recentMessages = await this.buildDspyCategoryRecentMessages(
       userId,
       categoryId,
       message,
       chatId,
+      signal,
     );
+    signal?.throwIfAborted();
     const request = buildCategoryDspyContext({
       categoryId: categoryId as 'items' | 'finances' | 'actions',
       message,
@@ -636,7 +662,7 @@ export class CategoryChat extends BaseChatService {
       userId,
       chatId,
       currentChatType: 'category',
-    }) || null;
+    }, ...(signal ? [signal] as const : [])) || null;
   }
 
   private async persistDspyCategoryResponse(
@@ -645,6 +671,7 @@ export class CategoryChat extends BaseChatService {
     chatId: string,
     chatResponse: ChatResponse,
     categoryId: string,
+    signal?: AbortSignal,
   ): Promise<ChatResponse | null> {
     const threadId = `category_${categoryId}_${userId}`;
     let history = this.threadHistories.get(threadId);
@@ -654,6 +681,7 @@ export class CategoryChat extends BaseChatService {
       this.threadHistories.set(threadId, history);
     }
 
+    signal?.throwIfAborted();
     const commands = this.commandParserService.sanitizeCommands(chatResponse.commands || []);
     const confirmableCommands = this.commandParserService.getCommandsRequiringConfirmation(commands);
     const goalPreview =
