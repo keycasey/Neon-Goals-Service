@@ -32,7 +32,7 @@ async function bootstrap() {
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error('PORT must be an integer between 1 and 65535');
   }
-  await app.listen(port);
+  await app.listen(port, process.env.HOST || undefined);
   console.log(`🚀 Neon Goals API running on http://localhost:${port}`);
 }
 bootstrap();

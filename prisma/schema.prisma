@@ -36,6 +36,7 @@ model User {
   updatedAt                DateTime  @updatedAt
 
   // Relations
+  goalMcpTeams            GoalMcpTeam[]
   goals                   Goal[]
   settings                Settings?
   messages                Message[]
@@ -55,7 +56,9 @@ model User {
   mcpOAuthAuthorizationCodes McpOAuthAuthorizationCode[]
   mcpOAuthTokens          McpOAuthToken[]
   wishlistItems           WishlistItem[]
+  workroomCapacities      WorkroomCapacity[]
   todos                   Todo[]
+  workroomProjects        WorkroomProject[]
 }
 
 // Revocable private-proof credentials. Public ChatGPT access will use OAuth 2.1.
@@ -208,6 +211,8 @@ model Settings {
 
 // Base Goal model (using polymorphism via type field)
 model Goal {
+  decisionRequests DecisionRequest[]
+  decisionWorkItems DecisionWorkItem[]
   id           String     @id @default(cuid())
   type         GoalType
   title        String
@@ -219,10 +224,15 @@ model Goal {
   createdAt    DateTime   @default(now())
   updatedAt    DateTime   @updatedAt
   userId       String
+  mcpTeamId    String?
+  mcpAssigneeId String?
+  mcpSharingVersion Int @default(0)
 
   // Relations
   user  User        @relation(fields: [userId], references: [id], onDelete: Cascade)
   chats ChatState[]
+  mcpTeam GoalMcpTeam? @relation(fields: [mcpTeamId, userId], references: [id, ownerId], onDelete: NoAction)
+  mcpAssignee GoalMcpMember? @relation(fields: [mcpTeamId, mcpAssigneeId], references: [teamId, id], onDelete: NoAction)
 
   // Subgoal relations (self-referential)
   parentGoal Goal?  @relation("GoalSubgoals", fields: [parentGoalId], references: [id], onDelete: Cascade)
@@ -237,6 +247,7 @@ model Goal {
   // Scrape jobs for this goal
   scrapeJobs ScrapeJob[]
 
+  @@index([mcpTeamId, mcpAssigneeId])
   @@index([userId, type])
   @@index([userId, status])
   @@index([threadId])
@@ -807,6 +818,7 @@ enum GoalStatus {
   active
   completed
   archived
+  backlog
 }
 
 enum McpMutationStatus {
@@ -853,4 +865,227 @@ model ExtractionJob {
   @@index([userId])
   @@index([groupId])
   @@index([status])
+}
+
+enum DecisionRequestStatus {
+  pending
+  answered
+  superseded
+}
+
+enum DecisionWorkStatus {
+  blocked
+  ready
+  in_progress
+  completed
+}
+
+model DecisionRequest {
+  id                 String                @id @default(cuid())
+  goalId             String
+  userId             String
+  version            Int                   @default(1)
+  status             DecisionRequestStatus @default(pending)
+  workerId           String
+  displayName        String
+  portraitUrl        String?
+  prompt             String
+  reason             String
+  options            Json
+  createdAt          DateTime              @default(now())
+  answeredAt         DateTime?
+  answerOptionId     String?
+  answerKey          String?
+  supersededById     String?               @unique
+
+  goal               Goal                  @relation(fields: [goalId], references: [id], onDelete: Cascade)
+  supersededBy       DecisionRequest?      @relation("DecisionReplacement", fields: [supersededById], references: [id], onDelete: SetNull)
+  replaces           DecisionRequest?      @relation("DecisionReplacement")
+  work               DecisionWorkLink[]
+  notification       DecisionNotification?
+
+  @@index([userId, createdAt])
+  @@index([goalId])
+}
+
+model DecisionWorkItem {
+  id       String             @id @default(cuid())
+  goalId   String
+  title    String
+  status   DecisionWorkStatus @default(ready)
+  goal     Goal               @relation(fields: [goalId], references: [id], onDelete: Cascade)
+  requests DecisionWorkLink[]
+  points Int @default(0)
+  assignedWorkerId String?
+  assignmentVersion Int @default(0)
+
+  @@index([goalId])
+}
+
+model DecisionWorkLink {
+  requestId String
+  itemId    String
+  request   DecisionRequest  @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  item      DecisionWorkItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+
+  @@id([requestId, itemId])
+  @@index([itemId])
+}
+
+model DecisionNotification {
+  requestId   String   @id
+  workerId    String
+  optionId    String
+  version     Int
+  createdAt   DateTime @default(now())
+  deliveredAt DateTime?
+  request     DecisionRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+
+  @@index([workerId, deliveredAt, createdAt])
+}
+
+// Capacity configuration only; this is not a worker identity directory.
+model WorkroomCapacity {
+  userId String
+  workerId String
+  capacityPoints Int @default(20)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, workerId])
+}
+
+// Explicit authorization bindings, not a copy of roster presentation or OMB credentials.
+model GoalMcpTeam {
+  id        String          @id @default(cuid())
+  ownerId   String
+  owner     User            @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  goals     Goal[]
+  members   GoalMcpMember[]
+
+  @@unique([id, ownerId])
+}
+model GoalMcpMember {
+  id                String         @id @default(cuid())
+  teamId            String
+  issuer            String
+  subject           String
+  role              GoalMcpRole
+  revokedAt         DateTime?
+  enrollmentVersion Int            @default(0)
+  team              GoalMcpTeam    @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  goals             Goal[]
+  grants            GoalMcpGrant[]
+
+  @@unique([teamId, id])
+  @@unique([teamId, issuer, subject])
+}
+
+model GoalMcpGrant {
+  id                String        @id @default(cuid())
+  memberId          String
+  tokenHash         String        @unique
+  scopes            String[]
+  expiresAt         DateTime
+  revokedAt         DateTime?
+  membershipVersion Int           @default(0)
+  member            GoalMcpMember @relation(fields: [memberId], references: [id], onDelete: Cascade)
+
+  @@index([memberId])
+}
+
+enum GoalMcpRole {
+  orchestrator
+  worker
+}
+
+// Durable project work, independent of personal chat runs and GitHub issue state.
+model WorkroomProject {
+  id           String         @id @default(cuid())
+  ownerId      String
+  title        String
+  outcome      String
+  repositoryId String?
+  sourceUrl    String?
+  owner        User           @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+  tasks        WorkroomTask[]
+  agentGrants  WorkroomAgentGrant[]
+
+  @@index([ownerId])
+  @@unique([ownerId, sourceUrl])
+}
+
+model WorkroomTask {
+  id          String          @id @default(cuid())
+  projectId   String
+  title       String
+  acceptance  String
+  issueNumber Int?
+  state       String          @default("pending")
+  revision    String          @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  project     WorkroomProject @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  assigneeGrantId String?
+  assignee WorkroomAgentGrant? @relation(fields: [projectId, assigneeGrantId], references: [projectId, id], onDelete: Restrict, onUpdate: Restrict)
+  deliveries  WorkroomDeliveryReceipt[]
+  issueSubmissions WorkroomIssueSubmission[]
+
+  @@index([projectId])
+}
+
+// A verified conversation principal may perform only explicitly granted project operations.
+model WorkroomAgentGrant {
+  id             String          @id @default(cuid())
+  projectId      String
+  issuer         String
+  subject        String
+  canUpdateTasks Boolean         @default(false)
+  canReadTasks   Boolean         @default(false)
+  discordConversationId String?
+  canClaimTasks  Boolean         @default(false)
+  canAssignTasks Boolean         @default(false)
+  canBeAssignedTasks Boolean     @default(false)
+  expiresAt      DateTime
+  revokedAt      DateTime?
+  project        WorkroomProject @relation(fields: [projectId], references: [id], onDelete: Restrict)
+
+  assignedTasks WorkroomTask[]
+
+  @@unique([projectId, issuer, subject])
+  @@unique([issuer, discordConversationId])
+  @@unique([projectId, id])
+}
+
+// Transport deduplication receipt only. OMB owns task dispatch and leases.
+model WorkroomDeliveryReceipt {
+  claimKey      String       @id
+  opaqueRef     String       @unique @default(uuid())
+  taskId        String
+  repositoryId  String
+  issueNumber   Int
+  ombInstance   String
+  boardId       String
+  publisherId   String
+  assigneeId    String
+  attempts      Int          @default(0)
+  ombThreadId   String?
+  wakeRoute     String?
+  wakeAttemptedAt DateTime?
+  wakeRunId     String?
+  wakeOutcome   String?
+  wakeProviderStarted Boolean?
+  wakeEndedAt   DateTime?
+  receivedAt    DateTime     @default(now())
+  task          WorkroomTask @relation(fields: [taskId], references: [id], onDelete: Restrict)
+}
+
+// Public synthetic report submission intent, not a duplicate issue tracker.
+model WorkroomIssueSubmission {
+  repositoryId String
+  dedupeKey    String
+  issueNumber  Int?
+  submittedAt  DateTime @default(now())
+  opaqueRef    String? @unique @default(uuid())
+  taskId       String?
+  task         WorkroomTask? @relation(fields: [taskId], references: [id], onDelete: Restrict)
+
+  @@id([repositoryId, dedupeKey])
 }

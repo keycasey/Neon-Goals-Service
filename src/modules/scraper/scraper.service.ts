@@ -64,6 +64,8 @@ export class ScraperService {
       return;
     }
 
+    if (goal.status === 'backlog') return;
+
     const category = goal.itemData?.category;
 
     // Only queue for vehicle category - other scrapers not yet implemented
@@ -100,14 +102,14 @@ export class ScraperService {
   async getNextPendingJob() {
     return this.prisma.$transaction(async (tx) => {
       const job = await tx.scrapeJob.findFirst({
-        where: { status: 'pending', attempts: { lt: 3 } },
+        where: { status: 'pending', attempts: { lt: 3 }, goal: { status: { not: 'backlog' } } },
         include: { goal: { include: { itemData: true } } },
         orderBy: { createdAt: 'asc' },
       });
       if (!job) return null;
 
       const claimed = await tx.scrapeJob.updateMany({
-        where: { id: job.id, status: 'pending' },
+        where: { id: job.id, status: 'pending', goal: { status: { not: 'backlog' } } },
         data: { status: 'running' },
       });
       return claimed.count === 1 ? { ...job, status: 'running' } : null;
@@ -127,6 +129,7 @@ export class ScraperService {
       where: {
         status: 'pending',
         attempts: { lt: 3 },
+        goal: { status: { not: 'backlog' } },
       },
       take: 5, // Process 5 at a time
       include: {

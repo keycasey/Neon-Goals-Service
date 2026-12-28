@@ -15,7 +15,7 @@ import {
 } from 'class-validator';
 import { Type } from 'class-transformer';
 
-const statuses = ['active', 'completed', 'archived'] as const;
+import { editableGoalStatuses, publicGoalStatuses, type McpWritableGoalStatus, type PublicGoalStatus } from './application/goal-contract.types';
 const itemCategories = [
   'vehicle',
   'vehicle_parts',
@@ -43,7 +43,7 @@ class CreateTaskInputDto {
   scheduledFor?: string;
 }
 
-export class GoalFieldsDto {
+class GoalContentDto {
   @IsOptional()
   @IsString()
   @MaxLength(200)
@@ -55,12 +55,14 @@ export class GoalFieldsDto {
   description?: string;
 
   @IsOptional()
-  @IsIn(statuses)
-  status?: 'active' | 'completed' | 'archived';
-
-  @IsOptional()
   @IsDateString()
   deadline?: string;
+}
+
+export class GoalFieldsDto extends GoalContentDto {
+  @IsOptional()
+  @IsIn(editableGoalStatuses)
+  status?: McpWritableGoalStatus;
 }
 
 export class CreateItemGoalDto extends GoalFieldsDto {
@@ -118,7 +120,11 @@ export class CreateGroupGoalDto extends GoalFieldsDto {
   @IsOptional() @IsNumber() @Min(0) @Max(100) progress?: number;
 }
 
-export class UpdateGoalDto extends GoalFieldsDto {}
+export class UpdateGoalDto extends GoalContentDto {
+  @IsOptional()
+  @IsIn(publicGoalStatuses)
+  status?: PublicGoalStatus;
+}
 export class UpdateItemGoalDto extends CreateItemGoalDto {
   @IsOptional() declare title: string;
 }

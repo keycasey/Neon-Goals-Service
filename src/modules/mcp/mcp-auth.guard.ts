@@ -9,6 +9,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { createHash } from 'node:crypto';
 import { Request } from 'express';
+import type { TeamGoalAccess } from '../goals/application/team-goal-access';
 import { PrismaService } from '../../config/prisma.service';
 import { McpOAuthService, mcpFeatureEnabled } from './mcp-oauth.service';
 
@@ -16,6 +17,7 @@ export type McpPrincipal = {
   userId: string;
   grantId: string;
   scopes: string[];
+  teamAccess?: TeamGoalAccess;
 };
 
 export type McpRequest = Request & { mcpPrincipal?: McpPrincipal };
@@ -58,6 +60,24 @@ export class McpAuthGuard implements CanActivate {
       principal = await this.oauth.resolveAccessToken(token);
     }
 
+    // Separate Neon-issued agent grants. No human OAuth or Workroom credential fallback.
+    if (this.config.get('MCP_TEAM_GRANTS_ENABLED') === 'true' && /^ngteam_[A-Za-z0-9_-]{43}$/.test(token)) {
+      const grant = await this.prisma.goalMcpGrant.findUnique({
+        where: { tokenHash: hashMcpToken(token) },
+        include: { member: { include: { team: true } } },
+      });
+      if (grant && !grant.revokedAt && grant.expiresAt > new Date() && !grant.member.revokedAt
+        && grant.membershipVersion === grant.member.enrollmentVersion) {
+        const { member } = grant;
+        principal = {
+          userId: member.team.ownerId,
+          grantId: grant.id,
+          scopes: grant.scopes,
+          teamAccess: { userId: member.team.ownerId, teamId: member.teamId, memberId: member.id, role: member.role },
+        };
+      }
+    }
+
     if (!principal && this.config.get('MCP_PERSONAL_GRANTS_ENABLED') === 'true' && token.startsWith('ngmcp_')) {
       const grant = await this.prisma.mcpPersonalGrant.findUnique({
         where: { tokenHash: hashMcpToken(token) },
@@ -85,12 +105,13 @@ export class McpAuthGuard implements CanActivate {
       'add_goal_task',
       'update_goal_task',
       'remove_goal_task',
+      'assign_goal',
       'create_wishlist_item',
       'create_todo',
       'update_todo',
     ]);
     const requiredScope = writeTools.has(toolName) ? 'goals:write' :
-      toolName === 'list_goals' || toolName === 'get_goal' || toolName === 'list_wishlist_items' || toolName === 'list_todos'
+      toolName === 'get_team_goal_context' || toolName === 'list_goals' || toolName === 'get_goal' || toolName === 'list_wishlist_items' || toolName === 'list_todos'
         ? 'goals:read'
         : null;
     const hasRequiredScope = requiredScope === 'goals:read'
@@ -103,6 +124,10 @@ export class McpAuthGuard implements CanActivate {
     if (!principal.scopes.includes('goals:read') && !principal.scopes.includes('goals:write')) {
       challenge('error="insufficient_scope", scope="goals:read goals:write"');
       throw new ForbiddenException('Grant has no goal scopes');
+    }
+
+    if (principal.teamAccess && ['list_wishlist_items', 'create_wishlist_item', 'list_todos', 'create_todo', 'update_todo'].includes(toolName)) {
+      throw new ForbiddenException('Personal tools are unavailable to team agents');
     }
 
     request.mcpPrincipal = principal;

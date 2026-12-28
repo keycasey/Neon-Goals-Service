@@ -1,5 +1,5 @@
 import { Controller, Post, Get, Body, UseGuards, Param, Res, HttpStatus, Inject, forwardRef } from '@nestjs/common';
-import { Response } from 'express';
+import type { Response } from 'express';
 import { OpenAIService } from './openai/openai.service';
 import { PrismaService } from '../../config/prisma.service';
 import { GoalCommandService } from './goal-command.service';
@@ -58,13 +58,38 @@ export class SpecialistController {
     @Param('categoryId') categoryId: string,
     @CurrentUser() user: any,
     @Body() body: { message: string },
+    @Res({ passthrough: true }) res?: Response,
+  ) {
+    // Overview's self-call is canceled when its originating stream disconnects.
+    const controller = user.isAgent && user.agentSource === 'overview' && res
+      ? new AbortController() : undefined;
+    const onClose = () => {
+      if (!res?.writableFinished) controller?.abort();
+    };
+    if (controller) {
+      res!.once('close', onClose);
+      if (res!.destroyed) onClose();
+    }
+    try {
+      return await this.runCategoryChat(categoryId, user, body, controller?.signal);
+    } catch (error) {
+      if (!controller?.signal.aborted) throw error;
+    } finally {
+      if (controller) res!.off('close', onClose);
+    }
+  }
+
+  private async runCategoryChat(
+    categoryId: string, user: any, body: { message: string }, signal?: AbortSignal,
   ) {
     const userId = user.userId;
     const isAgent = user.isAgent || false;
     const agentSource = user.agentSource;
 
     // Check rate limit (throws 429 if exceeded)
+    signal?.throwIfAborted();
     await this.rateLimitService.checkAndIncrement(userId);
+    signal?.throwIfAborted();
 
     // Validate categoryId
     const validCategories = ['items', 'finances', 'actions'];
@@ -76,6 +101,7 @@ export class SpecialistController {
 
     // Get or create the category chat (needed for both extraction and regular chat)
     const chat = await this.chatsService.getOrCreateCategoryChat(userId, categoryId);
+    signal?.throwIfAborted();
 
     // Check for URLs in the message (only for items category)
     if (categoryId === 'items') {
@@ -87,9 +113,11 @@ export class SpecialistController {
           visible: isAgent ? false : true,
         });
 
+        signal?.throwIfAborted();
         // Start extraction
         const groupId = await this.extractionService.extractFromUrls(urls, userId);
 
+        signal?.throwIfAborted();
         // Save assistant response with extraction metadata
         const assistantContent = `I found ${urls.length} product link${urls.length > 1 ? 's' : ''}! I'm extracting the product info now... 📦`;
         const extractionMetadata = {
@@ -136,6 +164,7 @@ export class SpecialistController {
       orderBy: { createdAt: 'desc' },
     });
 
+    signal?.throwIfAborted();
     // Send to category specialist with agent context
     const agentContext = isAgent ? { isAgent, agentSource } : undefined;
     const result = await this.openaiService.categoryChat(
@@ -145,8 +174,10 @@ export class SpecialistController {
       goals,
       chat.id,
       agentContext,
+      ...(signal ? [signal] as const : []),
     );
 
+    signal?.throwIfAborted();
     // Execute commands if any were returned
     const executedCommands = result.commands && result.commands.length > 0
       ? await this.goalCommandService.executeCommands(userId, result.commands, {

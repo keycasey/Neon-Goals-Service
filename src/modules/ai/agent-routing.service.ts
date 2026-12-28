@@ -39,6 +39,7 @@ export class AgentRoutingService {
     categoryId: string,
     message: string,
     conversationContext?: string,
+    signal?: AbortSignal,
   ): Promise<RoutingResult> {
     const token = this.agentAuthService.generateAgentToken(userId, 'overview');
 
@@ -61,6 +62,7 @@ export class AgentRoutingService {
               'Content-Type': 'application/json',
             },
             timeout: 30000,
+            signal,
           },
         ),
       );
@@ -73,6 +75,7 @@ export class AgentRoutingService {
         extraction: response.data.extraction,
       };
     } catch (error) {
+      signal?.throwIfAborted();
       this.logger.error(
         `Failed to route to ${categoryId} specialist: ${error.message}`,
       );

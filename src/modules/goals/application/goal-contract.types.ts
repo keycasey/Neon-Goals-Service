@@ -1,5 +1,8 @@
 export type GoalKind = 'item' | 'finance' | 'action' | 'group';
-export type PublicGoalStatus = 'active' | 'completed' | 'archived';
+export const editableGoalStatuses = ['active', 'completed', 'archived'] as const;
+export const publicGoalStatuses = [...editableGoalStatuses, 'backlog'] as const;
+export type PublicGoalStatus = typeof publicGoalStatuses[number];
+export type McpWritableGoalStatus = typeof editableGoalStatuses[number];
 
 export type Money = {
   amountMinor: number;

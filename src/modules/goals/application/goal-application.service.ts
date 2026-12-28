@@ -1,18 +1,20 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { GoalStatus, GoalType, Prisma } from '@prisma/client';
 import { PrismaService } from '../../../config/prisma.service';
+import { GoalActor, TeamGoalAccess, goalScope } from './team-goal-access';
 import { mapCanonicalGoal, mapGoalSummary } from './goal-contract.mapper';
 import {
   CreateGoalInput,
   GoalResult,
   MutationResult,
-  PublicGoalStatus,
+  McpWritableGoalStatus,
   UpdateGoalInput,
 } from './goal-contract.types';
 
@@ -24,6 +26,13 @@ const goalInclude = {
   parentGoal: true,
   subgoals: { orderBy: { updatedAt: 'desc' as const } },
 } satisfies Prisma.GoalInclude;
+
+function includeFor(actor: GoalActor) : Prisma.GoalInclude {
+  return typeof actor === 'string' ? goalInclude : {
+    ...goalInclude,
+    subgoals: { ...goalInclude.subgoals, where: goalScope(actor) },
+  };
+}
 
 type Tx = Prisma.TransactionClient;
 type MutationPayload = Omit<MutationResult, 'applied'>;
@@ -64,7 +73,7 @@ export class GoalApplicationService {
   constructor(private readonly prisma: PrismaService) {}
 
   async listGoals(
-    userId: string,
+    actor: GoalActor,
     filters: {
       type?: GoalType;
       status?: GoalStatus;
@@ -74,7 +83,7 @@ export class GoalApplicationService {
     },
   ) {
     const limit = Math.min(Math.max(filters.limit ?? 25, 1), 50);
-    const where: Prisma.GoalWhereInput = { userId };
+    const where: Prisma.GoalWhereInput = goalScope(actor);
     if (filters.type) where.type = filters.type;
     if (filters.status) where.status = filters.status;
     if (filters.updatedAfter) where.updatedAt = { gt: new Date(filters.updatedAfter) };
@@ -117,7 +126,8 @@ export class GoalApplicationService {
 
     return {
       schemaVersion: '1' as const,
-      goals: selected.map(mapGoalSummary),
+      goals: selected.map(goal => typeof actor === 'string' ? mapGoalSummary(goal) :
+        { ...mapGoalSummary(goal), assignedMemberId: goal.mcpAssigneeId }),
       nextCursor:
         hasMore && last
           ? Buffer.from(
@@ -127,20 +137,21 @@ export class GoalApplicationService {
     };
   }
 
-  async getGoal(userId: string, goalId: string): Promise<GoalResult> {
+  async getGoal(actor: GoalActor, goalId: string): Promise<GoalResult> {
     const goal = await this.prisma.goal.findFirst({
-      where: { id: goalId, userId },
-      include: goalInclude,
+      where: { id: goalId, ...goalScope(actor) },
+      include: includeFor(actor),
     });
     if (!goal) throw new NotFoundException('Goal not found');
-    return { schemaVersion: '1', goal: mapCanonicalGoal(goal) };
+    return { schemaVersion: '1', goal: this.mapScoped(goal, actor) };
   }
 
-  async createGoal(userId: string, input: CreateGoalInput): Promise<MutationResult> {
-    return this.withIdempotency(userId, 'create_goal', input.clientRequestId, input, async (tx) => {
-      await this.validateParent(tx, userId, input.parentGoalId);
+  async createGoal(actor: GoalActor, input: CreateGoalInput): Promise<MutationResult> {
+    return this.withIdempotency(actor, 'create_goal', input.clientRequestId, input, async (tx) => {
+      await this.validateParent(tx, actor, input.parentGoalId);
       const common = {
-        userId,
+        userId: typeof actor === 'string' ? actor : actor.userId,
+        ...(typeof actor !== 'string' && { mcpTeamId: actor.teamId }),
         type: input.type as GoalType,
         title: input.title,
         description: input.description ?? '',
@@ -169,7 +180,7 @@ export class GoalApplicationService {
               },
             },
           },
-          include: goalInclude,
+          include: includeFor(actor),
         });
       } else if (input.type === 'finance') {
         const target = money((details as any).target, 'details.target');
@@ -194,7 +205,7 @@ export class GoalApplicationService {
               },
             },
           },
-          include: goalInclude,
+          include: includeFor(actor),
         });
       } else if (input.type === 'action') {
         const tasks = Array.isArray((details as any).tasks) ? (details as any).tasks : [];
@@ -214,7 +225,7 @@ export class GoalApplicationService {
               },
             },
           },
-          include: goalInclude,
+          include: includeFor(actor),
         });
       } else {
         goal = await tx.goal.create({
@@ -230,18 +241,18 @@ export class GoalApplicationService {
               },
             },
           },
-          include: goalInclude,
+          include: includeFor(actor),
         });
       }
 
-      return this.payload(goal, `Created ${input.type} goal “${input.title}”.`);
+      return this.payload(goal, actor, `Created ${input.type} goal “${input.title}”.`);
     });
   }
 
-  async updateGoal(userId: string, input: UpdateGoalInput): Promise<MutationResult> {
-    return this.withIdempotency(userId, 'update_goal', input.clientRequestId, input, async (tx) => {
-      const goal = await this.ownedGoal(tx, userId, input.goalId);
-      await this.validateParent(tx, userId, input.parentGoalId, goal.id);
+  async updateGoal(actor: GoalActor, input: UpdateGoalInput): Promise<MutationResult> {
+    return this.withIdempotency(actor, 'update_goal', input.clientRequestId, input, async (tx) => {
+      const goal = await this.ownedGoal(tx, actor, input.goalId);
+      await this.validateParent(tx, actor, input.parentGoalId, goal.id);
 
       const hasCommonChange = ['title', 'description', 'deadline', 'parentGoalId'].some(
         (key) => input[key as keyof UpdateGoalInput] !== undefined,
@@ -257,50 +268,51 @@ export class GoalApplicationService {
       if (input.deadline !== undefined) {
         base.deadline = input.deadline ? new Date(input.deadline) : null;
       }
-      await this.updateGoalRow(tx, userId, goal, input.expectedUpdatedAt, base);
+      await this.updateGoalRow(tx, actor, goal, input.expectedUpdatedAt, base);
 
       const details = input.details;
       if (details && Object.keys(details).length) {
         await this.updateDetails(tx, goal, details);
       }
-      const updated = await this.ownedGoal(tx, userId, goal.id);
-      return this.payload(updated, `Updated goal “${updated.title}”.`);
+      const updated = await this.ownedGoal(tx, actor, goal.id);
+      return this.payload(updated, actor, `Updated goal “${updated.title}”.`);
     });
   }
 
   async setGoalStatus(
-    userId: string,
+    actor: GoalActor,
     input: {
       goalId: string;
-      status: PublicGoalStatus;
+      status: McpWritableGoalStatus;
       clientRequestId: string;
       expectedUpdatedAt?: string;
     },
   ): Promise<MutationResult> {
-    return this.withIdempotency(userId, 'set_goal_status', input.clientRequestId, input, async (tx) => {
-      const goal = await this.ownedGoal(tx, userId, input.goalId);
-      await this.updateGoalRow(tx, userId, goal, input.expectedUpdatedAt, { status: input.status });
-      const updated = await this.ownedGoal(tx, userId, goal.id);
-      return this.payload(updated, `Set “${updated.title}” to ${input.status}.`);
+    return this.withIdempotency(actor, 'set_goal_status', input.clientRequestId, input, async (tx) => {
+      const goal = await this.ownedGoal(tx, actor, input.goalId);
+      await this.updateGoalRow(tx, actor, goal, input.expectedUpdatedAt, { status: input.status });
+      const updated = await this.ownedGoal(tx, actor, goal.id);
+      return this.payload(updated, actor, `Set “${updated.title}” to ${input.status}.`);
     });
   }
 
   async addGoalTask(
-    userId: string,
+    actor: GoalActor,
     input: { goalId: string; title: string; clientRequestId: string },
   ): Promise<MutationResult> {
-    return this.withIdempotency(userId, 'add_goal_task', input.clientRequestId, input, async (tx) => {
-      const goal = await this.ownedActionGoal(tx, userId, input.goalId);
+    return this.withIdempotency(actor, 'add_goal_task', input.clientRequestId, input, async (tx) => {
+      const goal = await this.ownedActionGoal(tx, actor, input.goalId);
+      if (typeof actor !== 'string') await this.updateGoalRow(tx, actor, goal, undefined, {});
       await tx.task.create({ data: { actionGoalId: goal.actionData.id, title: input.title } });
       await this.recalculateTasks(tx, goal.actionData.id);
       await tx.goal.update({ where: { id: goal.id }, data: { updatedAt: new Date() } });
-      const updated = await this.ownedGoal(tx, userId, goal.id);
-      return this.payload(updated, `Added task “${input.title}”.`);
+      const updated = await this.ownedGoal(tx, actor, goal.id);
+      return this.payload(updated, actor, `Added task “${input.title}”.`);
     });
   }
 
   async updateGoalTask(
-    userId: string,
+    actor: GoalActor,
     input: {
       goalId: string;
       taskId: string;
@@ -310,9 +322,9 @@ export class GoalApplicationService {
       expectedUpdatedAt?: string;
     },
   ): Promise<MutationResult> {
-    return this.withIdempotency(userId, 'update_goal_task', input.clientRequestId, input, async (tx) => {
-      const goal = await this.ownedActionGoal(tx, userId, input.goalId);
-      await this.updateGoalRow(tx, userId, goal, input.expectedUpdatedAt, {});
+    return this.withIdempotency(actor, 'update_goal_task', input.clientRequestId, input, async (tx) => {
+      const goal = await this.ownedActionGoal(tx, actor, input.goalId);
+      await this.updateGoalRow(tx, actor, goal, input.expectedUpdatedAt, {});
       const task = goal.actionData.tasks.find((candidate: any) => candidate.id === input.taskId);
       if (!task) throw new NotFoundException('Task not found');
       const data: Record<string, unknown> = {};
@@ -321,24 +333,25 @@ export class GoalApplicationService {
       if (!Object.keys(data).length) throw new BadRequestException('No task changes supplied');
       await tx.task.update({ where: { id: task.id }, data });
       await this.recalculateTasks(tx, goal.actionData.id);
-      const updated = await this.ownedGoal(tx, userId, goal.id);
-      return this.payload(updated, `Updated task “${input.title ?? task.title}”.`);
+      const updated = await this.ownedGoal(tx, actor, goal.id);
+      return this.payload(updated, actor, `Updated task “${input.title ?? task.title}”.`);
     });
   }
 
   async removeGoalTask(
-    userId: string,
+    actor: GoalActor,
     input: { goalId: string; taskId: string; clientRequestId: string },
   ): Promise<MutationResult> {
-    return this.withIdempotency(userId, 'remove_goal_task', input.clientRequestId, input, async (tx) => {
-      const goal = await this.ownedActionGoal(tx, userId, input.goalId);
+    return this.withIdempotency(actor, 'remove_goal_task', input.clientRequestId, input, async (tx) => {
+      const goal = await this.ownedActionGoal(tx, actor, input.goalId);
       const task = goal.actionData.tasks.find((candidate: any) => candidate.id === input.taskId);
       if (!task) throw new NotFoundException('Task not found');
+      if (typeof actor !== 'string') await this.updateGoalRow(tx, actor, goal, undefined, {});
       await tx.task.delete({ where: { id: task.id } });
       await this.recalculateTasks(tx, goal.actionData.id);
       await tx.goal.update({ where: { id: goal.id }, data: { updatedAt: new Date() } });
-      const updated = await this.ownedGoal(tx, userId, goal.id);
-      return this.payload(updated, `Removed task “${task.title}”.`);
+      const updated = await this.ownedGoal(tx, actor, goal.id);
+      return this.payload(updated, actor, `Removed task “${task.title}”.`);
     });
   }
 
@@ -412,24 +425,34 @@ export class GoalApplicationService {
   }
 
   private async withIdempotency(
-    userId: string,
+    actor: GoalActor,
     toolName: string,
     clientRequestId: string,
     input: unknown,
     operation: (tx: Tx) => Promise<MutationPayload>,
   ): Promise<MutationResult> {
     const inputHash = hashMutationInput(input);
+    const userId = typeof actor === 'string' ? actor : actor.userId;
+    const teamScoped = typeof actor !== 'string';
+    const mutationName = teamScoped ? `team:${actor.memberId}:${toolName}` : toolName;
+    const replay = async (db: Tx, record: any) => {
+      const prior = this.replay(record, inputHash);
+      if (!teamScoped) return prior;
+      // Old result snapshots cannot bypass current assignment or leak old subgoals.
+      const current = await this.ownedGoal(db, actor, prior.goal.id);
+      return { ...this.payload(current, actor, 'Existing mutation already applied.'), applied: false };
+    };
     try {
       return await this.prisma.$transaction(async (tx) => {
         const existing = await tx.mcpMutation.findUnique({
-          where: { userId_toolName_clientRequestId: { userId, toolName, clientRequestId } },
+          where: { userId_toolName_clientRequestId: { userId, toolName: mutationName, clientRequestId } },
         });
-        if (existing) return this.replay(existing, inputHash);
+        if (existing) return replay(tx, existing);
 
         const record = await tx.mcpMutation.create({
           data: {
             userId,
-            toolName,
+            toolName: mutationName,
             clientRequestId,
             inputHash,
             input: stable(input) as Prisma.InputJsonValue,
@@ -441,13 +464,16 @@ export class GoalApplicationService {
           data: { status: 'applied', result: payload as unknown as Prisma.InputJsonValue },
         });
         return { ...payload, applied: true };
-      });
+      }, teamScoped ? { isolationLevel: Prisma.TransactionIsolationLevel.Serializable } : undefined);
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
         const existing = await this.prisma.mcpMutation.findUnique({
-          where: { userId_toolName_clientRequestId: { userId, toolName, clientRequestId } },
+          where: { userId_toolName_clientRequestId: { userId, toolName: mutationName, clientRequestId } },
         });
-        if (existing) return this.replay(existing, inputHash);
+        if (existing) return replay(this.prisma, existing);
+      }
+      if (teamScoped && error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034') {
+        throw new ConflictException('Concurrent team goal change; retry the same request');
       }
       throw error;
     }
@@ -463,24 +489,24 @@ export class GoalApplicationService {
     return { ...(record.result as MutationPayload), applied: false };
   }
 
-  private async ownedGoal(tx: Tx, userId: string, goalId: string) {
-    const goal = await tx.goal.findFirst({ where: { id: goalId, userId }, include: goalInclude });
+  private async ownedGoal(tx: Tx, actor: GoalActor, goalId: string) {
+    const goal = await tx.goal.findFirst({ where: { id: goalId, ...goalScope(actor) }, include: includeFor(actor) });
     if (!goal) throw new NotFoundException('Goal not found');
     return goal as any;
   }
 
-  private async ownedActionGoal(tx: Tx, userId: string, goalId: string) {
-    const goal = await this.ownedGoal(tx, userId, goalId);
+  private async ownedActionGoal(tx: Tx, actor: GoalActor, goalId: string) {
+    const goal = await this.ownedGoal(tx, actor, goalId);
     if (goal.type !== 'action' || !goal.actionData) {
       throw new BadRequestException('Goal is not an action goal');
     }
     return goal;
   }
 
-  private async validateParent(tx: Tx, userId: string, parentGoalId?: string | null, goalId?: string) {
+  private async validateParent(tx: Tx, actor: GoalActor, parentGoalId?: string | null, goalId?: string) {
     if (parentGoalId === undefined || parentGoalId === null) return;
     if (parentGoalId === goalId) throw new BadRequestException('A goal cannot parent itself');
-    const parent = await tx.goal.findFirst({ where: { id: parentGoalId, userId } });
+    const parent = await tx.goal.findFirst({ where: { id: parentGoalId, ...goalScope(actor) } });
     if (!parent) throw new NotFoundException('Parent goal not found');
     if (parent.type !== 'group') throw new BadRequestException('Parent goal must be a group goal');
     let ancestor = parent;
@@ -489,31 +515,37 @@ export class GoalApplicationService {
         throw new BadRequestException('A goal cannot be moved beneath one of its descendants');
       }
       const next = await tx.goal.findFirst({
-        where: { id: ancestor.parentGoalId, userId },
+        where: { id: ancestor.parentGoalId, ...(typeof actor === 'string' ? goalScope(actor) : { userId: actor.userId, mcpTeamId: actor.teamId }) },
       });
-      if (!next) break;
+      if (!next) {
+        if (typeof actor !== 'string') throw new BadRequestException('Parent hierarchy crosses teams');
+        break;
+      }
       ancestor = next;
+      if (depth === 99 && ancestor.parentGoalId && typeof actor !== 'string') {
+        throw new BadRequestException('Parent hierarchy exceeds supported depth');
+      }
     }
   }
 
   private async updateGoalRow(
     tx: Tx,
-    userId: string,
+    actor: GoalActor,
     goal: any,
     expected: string | undefined,
     data: Record<string, unknown>,
   ) {
-    const where: Prisma.GoalWhereInput = { id: goal.id, userId };
+    const where: Prisma.GoalWhereInput = { id: goal.id, ...goalScope(actor) };
     if (expected) where.updatedAt = new Date(expected);
     const updated = await tx.goal.updateMany({
       where,
       data: { ...data, updatedAt: new Date() },
     });
     if (updated.count === 0) {
-      const current = await this.ownedGoal(tx, userId, goal.id);
+      const current = await this.ownedGoal(tx, actor, goal.id);
       throw new ConflictException({
         message: 'Goal changed since it was read',
-        current: { schemaVersion: '1', goal: mapCanonicalGoal(current) },
+        current: { schemaVersion: '1', goal: this.mapScoped(current, actor) },
       });
     }
   }
@@ -531,7 +563,34 @@ export class GoalApplicationService {
     return Math.round((tasks.filter((task) => task.completed).length / tasks.length) * 100);
   }
 
-  private payload(goal: any, summary: string): MutationPayload {
-    return { schemaVersion: '1', goal: mapCanonicalGoal(goal), summary };
+  private mapScoped(goal: any, actor: GoalActor) {
+    if (typeof actor === 'string') return mapCanonicalGoal(goal);
+    const parent = goal.parentGoal;
+    const parentVisible = parent && parent.userId === actor.userId && parent.mcpTeamId === actor.teamId
+      && (actor.role === 'orchestrator' || !parent.mcpAssigneeId || parent.mcpAssigneeId === actor.memberId);
+    return { ...mapCanonicalGoal(parentVisible ? goal : { ...goal, parentGoal: null, parentGoalId: null }),
+      assignedMemberId: goal.mcpAssigneeId ?? null };
+  }
+
+  async assignTeamGoal(actor: TeamGoalAccess, input: { goalId: string; memberId: string | null; clientRequestId: string }) {
+    return this.withIdempotency(actor, 'assign_goal', input.clientRequestId, input, async tx => {
+      const goal = await this.ownedGoal(tx, actor, input.goalId);
+      if (actor.role === 'worker' &&
+          (input.memberId !== null ? input.memberId !== actor.memberId : goal.mcpAssigneeId !== actor.memberId)) {
+        throw new ForbiddenException('Workers can only claim or release their own assignment');
+      }
+      if (input.memberId !== null) {
+        const target = await tx.goalMcpMember.findFirst({
+          where: { id: input.memberId, teamId: actor.teamId, revokedAt: null },
+        });
+        if (!target) throw new NotFoundException('Assignment member not found');
+      }
+      await this.updateGoalRow(tx, actor, goal, undefined, { mcpAssigneeId: input.memberId });
+      return this.payload(await this.ownedGoal(tx, actor, goal.id), actor, 'Updated goal assignment.');
+    });
+  }
+
+  private payload(goal: any, actor: GoalActor, summary: string): MutationPayload {
+    return { schemaVersion: '1', goal: this.mapScoped(goal, actor), summary };
   }
 }

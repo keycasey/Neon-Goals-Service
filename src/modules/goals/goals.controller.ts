@@ -9,6 +9,7 @@ import {
   Query,
   UseGuards,
 } from '@nestjs/common';
+import { publicGoalStatuses, type PublicGoalStatus } from './application/goal-contract.types';
 import { GoalsService } from './goals.service';
 import { ScraperService } from '../scraper/scraper.service';
 import { JwtOrApiKeyGuard } from '../../common/guards/jwt-or-api-key.guard';
@@ -42,12 +43,13 @@ export class GoalsController {
     @Query('type') type?: string,
     @Query('status') status?: string,
   ) {
-    const filters: { type?: 'item' | 'finance' | 'action' | 'group'; status?: 'active' | 'completed' | 'archived' } = {};
+    const filters: { type?: 'item' | 'finance' | 'action' | 'group'; status?: PublicGoalStatus } = {};
     if (type && ['item', 'finance', 'action', 'group'].includes(type)) {
       filters.type = type as 'item' | 'finance' | 'action' | 'group';
     }
-    if (status && ['active', 'completed', 'archived'].includes(status)) {
-      filters.status = status as 'active' | 'completed' | 'archived';
+    const matchingStatus = publicGoalStatuses.find(value => value === status);
+    if (matchingStatus) {
+      filters.status = matchingStatus;
     }
     return this.goalsService.findAll(userId, filters);
   }

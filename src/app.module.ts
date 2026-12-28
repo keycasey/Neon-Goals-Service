@@ -15,12 +15,17 @@ import { ExtractionModule } from './modules/extraction/extraction.module';
 import { ProjectionsModule } from './modules/projections/projections.module';
 import { LoggerMiddleware } from './common/middleware/logger.middleware';
 import { APP_GUARD } from '@nestjs/core';
-import { ThrottlerGuard } from '@nestjs/throttler';
+import { WorkroomThrottleGuard } from './modules/workroom/workroom-agent-reads.controller';
 import { validateEnvironment } from './config/env.validation';
 import { HealthController } from './health.controller';
+import { WorkroomProjectsController } from "./modules/workroom/workroom-projects.controller";
+import { WorkroomProvisioningController } from "./modules/workroom/workroom-provisioning.controller";
+import { WorkroomAgentGrantsController } from "./modules/workroom/workroom-agent-grants.controller";
+import { WorkroomAgentTaskWritesController } from "./modules/workroom/workroom-agent-task-writes.controller";
 import { McpModule } from './modules/mcp/mcp.module';
 import { WishlistModule } from './modules/wishlist/wishlist.module';
 import { TodosModule } from './modules/todos/todos.module';
+import { DecisionsModule } from './modules/decisions/decisions.module';
 
 @Module({
   imports: [
@@ -47,12 +52,13 @@ import { TodosModule } from './modules/todos/todos.module';
     McpModule,
     WishlistModule,
     TodosModule,
+    DecisionsModule,
   ],
-  controllers: [HealthController],
+  controllers: [HealthController, WorkroomProjectsController, WorkroomProvisioningController, WorkroomAgentGrantsController, WorkroomAgentTaskWritesController],
   providers: [
     {
       provide: APP_GUARD,
-      useClass: ThrottlerGuard,
+      useClass: WorkroomThrottleGuard,
     },
   ],
 })

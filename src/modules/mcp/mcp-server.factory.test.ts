@@ -69,6 +69,44 @@ describe('McpServerFactory', () => {
     await server.close();
   });
 
+  it('allows read-only clients to filter goals by backlog without expanding Todo statuses', async () => {
+    const { client, server, goals, todos } = await connectedFactory(['goals:read']);
+    try {
+      const filter = { status: 'backlog' };
+      const result = await client.callTool({ name: 'list_goals', arguments: filter });
+      expect(result.isError).not.toBe(true);
+      expect(goals.listGoals).toHaveBeenCalledWith('user-1', filter);
+      const invalid = await client.callTool({ name: 'list_todos', arguments: filter });
+      expect(invalid.isError).toBe(true);
+      expect(todos.findAll).not.toHaveBeenCalled();
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it('does not accept backlog in existing goal write inputs', async () => {
+    const { client, server, goals } = await connectedFactory(['goals:write']);
+    try {
+      for (const [name, args] of [
+        ['create_goal', { type: 'action', title: 'Test', details: {} }],
+        ['update_goal', { goalId: 'goal-1' }],
+        ['set_goal_status', { goalId: 'goal-1' }],
+      ] as const) {
+        const result = await client.callTool({
+          name, arguments: { ...args, status: 'backlog', clientRequestId: 'backlog-test' },
+        });
+        expect(result.isError).toBe(true);
+      }
+      expect(goals.createGoal).not.toHaveBeenCalled();
+      expect(goals.updateGoal).not.toHaveBeenCalled();
+      expect(goals.setGoalStatus).not.toHaveBeenCalled();
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
   it('passes the authenticated user boundary to todo handlers', async () => {
     const { client, server, todos } = await connectedFactory(['goals:write']);
     await client.callTool({
