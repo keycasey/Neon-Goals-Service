@@ -1,10 +1,12 @@
 import { ConfigService } from '@nestjs/config';
 import { constants } from 'node:fs';
-import { open } from 'node:fs/promises';
+import { lstat, open } from 'node:fs/promises';
 import { request, type IncomingMessage } from 'node:http';
-import { isAbsolute } from 'node:path';
+import { dirname, isAbsolute } from 'node:path';
 import { z } from 'zod';
 import { pinnedConversationLookup, type CandidateLookup } from './team-enrollment-preview';
+import {readWorkroomPilotComparison,workroomPilotConfigured,workroomPilotTeamMatches,WORKROOM_PILOT_PIN_VERSION}
+  from './workroom-pilot-comparison';
 
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,160}$/);
 const link = z.strictObject({ conversationId: z.string().regex(/^\d{17,20}$/), subject: id });
@@ -17,15 +19,33 @@ const settings = z.strictObject({
   })).max(256),
 });
 
+const pin=z.string().length(64).regex(/^[a-f0-9]{64}$/);
+const pilotSettings=z.strictObject({
+  version:z.literal(WORKROOM_PILOT_PIN_VERSION),issuer:settings.shape.issuer,bearer:settings.shape.bearer,
+  teams:z.array(z.strictObject({
+    ownerPin:pin,teamPin:pin,validUntil:z.iso.datetime(),links:z.array(link).length(1),
+  })).length(1),
+});
+
 function unavailable(): never { throw new Error('OMB lookup unavailable'); }
 
-async function load(path: string) {
+async function loadRaw(path:string,pilot=false):Promise<unknown>{
+  if(pilot){
+    const directory=await lstat(dirname(path));
+    if(!directory.isDirectory()||(directory.mode&0o777)!==0o700||![0,process.getuid()].includes(directory.uid))unavailable();
+  }
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const stat = await file.stat();
     if (!stat.isFile() || stat.size > 262144 || (stat.mode & 0o077) ||
-        ![0, process.getuid()].includes(stat.uid)) unavailable();
-    const config = settings.parse(JSON.parse(await file.readFile('utf8')));
+        ![0, process.getuid()].includes(stat.uid) ||
+        (pilot && ((stat.mode&0o777)!==0o600 || stat.nlink!==1))) unavailable();
+    return JSON.parse(await file.readFile('utf8'));
+  } finally { await file.close(); }
+}
+
+async function load(path:string) {
+    const config=settings.parse(await loadRaw(path));
     const teams = new Set<string>(), conversations = new Set<string>(), subjects = new Set<string>();
     for (const team of config.teams) {
       if (teams.has(team.teamId)) unavailable();
@@ -37,7 +57,6 @@ async function load(path: string) {
       }
     }
     return config;
-  } finally { await file.close(); }
 }
 
 async function principals(socketPath: string, bearer: string, conversationIds: string[], signal: AbortSignal) {
@@ -72,15 +91,32 @@ export function ombCandidates(config: ConfigService): CandidateLookup {
   const path = config.get<string>('WORKROOM_OMB_BINDINGS_FILE');
   const socket = config.get<string>('WORKROOM_OMB_LOOKUP_SOCKET');
   const issuer = config.get<string>('WORKROOM_AGENT_ISSUER');
+  const pilot=workroomPilotConfigured(config);
+  const comparison=readWorkroomPilotComparison(config);
   return async (ownerId, teamId) => {
     try {
       if (!path || !socket || !isAbsolute(path) || !isAbsolute(socket) || !issuer) unavailable();
-      const bindings = await load(path);
-      const team = bindings.teams.find(t => t.ownerId === ownerId && t.teamId === teamId);
-      if (!team || bindings.issuer !== issuer) unavailable();
+      let bearer:string;
+      let team:{ownerId:string;teamId:string;validUntil:string;links:Array<z.infer<typeof link>>};
+      if(pilot){
+        if(!comparison)unavailable();
+        const bindings=pilotSettings.parse(await loadRaw(path,true));
+        const bound=bindings.teams[0];
+        if(bindings.issuer!==issuer||bound.ownerPin!==comparison.ownerPin||
+          !workroomPilotTeamMatches(comparison,bound.teamPin,ownerId,teamId)||
+          bound.links[0].conversationId!==comparison.conversationId)unavailable();
+        bearer=bindings.bearer;
+        team={ownerId,teamId,validUntil:bound.validUntil,links:bound.links};
+      }else{
+        const bindings=await load(path);
+        const bound=bindings.teams.find(t=>t.ownerId===ownerId&&t.teamId===teamId);
+        if(!bound||bindings.issuer!==issuer)unavailable();
+        bearer=bindings.bearer;
+        team=bound;
+      }
       const validUntil = new Date(team.validUntil);
       if (!(validUntil.getTime() > Date.now())) unavailable();
-      const live = await principals(socket, bindings.bearer, team.links.map(l => l.conversationId),
+      const live = await principals(socket, bearer, team.links.map(l => l.conversationId),
         AbortSignal.timeout(2500));
       return await pinnedConversationLookup({
         ...team, issuer, validUntil,

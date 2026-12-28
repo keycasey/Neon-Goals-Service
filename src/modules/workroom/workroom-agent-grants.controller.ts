@@ -40,14 +40,23 @@ export class WorkroomAgentGrantsController {
     if (!input.success || !identifier.safeParse(projectId).success) throw new BadRequestException('Invalid Workroom grant');
     const { subject, ttlMinutes } = input.data;
     try {
-      return await this.prisma.workroomAgentGrant.create({
-        data: {
-          issuer, subject, canUpdateTasks: true,
-          expiresAt: new Date(Date.now() + ttlMinutes * 60_000),
-          project: { connect: { id: projectId, ownerId, owner: { isDemo: false } } },
-        },
-        select: { id: true, expiresAt: true },
-      });
+      return await this.prisma.$transaction(async tx => {
+        const rows = await tx.$queryRaw<{ id: string }[]>`
+          SELECT p.id FROM "WorkroomProject" p JOIN "User" u ON u.id=p."ownerId" AND NOT u."isDemo"
+          WHERE p.id=${projectId} AND u.id=${ownerId} FOR UPDATE OF p`;
+        if (rows.length !== 1) throw new NotFoundException();
+        if (await tx.workroomAgentGrant.findFirst({
+          where: { projectId, issuer, subject }, select: { id: true },
+        })) throw new ConflictException('A grant record already exists');
+        return tx.workroomAgentGrant.create({
+          data: {
+            issuer, subject, canUpdateTasks: true,
+            expiresAt: new Date(Date.now() + ttlMinutes * 60_000),
+            project: { connect: { id: projectId, ownerId, owner: { isDemo: false } } },
+          },
+          select: { id: true, expiresAt: true },
+        });
+      }, { isolationLevel: 'ReadCommitted' });
     } catch (error) {
       if (!(error instanceof Prisma.PrismaClientKnownRequestError)) throw error;
       if (error.code === 'P2025' || error.code === 'P2018') throw new NotFoundException();

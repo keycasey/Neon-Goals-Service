@@ -1040,7 +1040,10 @@ model WorkroomAgentGrant {
   canUpdateTasks Boolean         @default(false)
   canReadTasks   Boolean         @default(false)
   discordConversationId String?
+  ownerReadConversationId String?
   canClaimTasks  Boolean         @default(false)
+  ownerClaimExpiresAt DateTime?
+  ownerClaimVersion String? @db.Uuid
   canAssignTasks Boolean         @default(false)
   canBeAssignedTasks Boolean     @default(false)
   expiresAt      DateTime
@@ -1049,7 +1052,8 @@ model WorkroomAgentGrant {
 
   assignedTasks WorkroomTask[]
 
-  @@unique([projectId, issuer, subject])
+  // The active and legacy principal uniqueness rules use partial SQL indexes.
+  @@index([issuer, ownerReadConversationId], map: "WorkroomAgentGrant_owner_read_history_idx")
   @@unique([issuer, discordConversationId])
   @@unique([projectId, id])
 }
