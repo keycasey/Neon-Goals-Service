@@ -14,16 +14,15 @@ export async function advanceWorkroomTask(
 
   // Keep grant lookup, project ownership boundary and transition in one SQL
   // statement. This slice cannot mark verification complete or close issues.
+  const grant = {
+    issuer: principal.issuer, subject: principal.subject, projectId,
+    canUpdateTasks: true, revokedAt: null, expiresAt: { gt: new Date() },
+  };
   const result = await db.workroomTask.updateMany({
     where: {
       id: taskId, projectId, state: 'pending',
-      project: {
-        owner: { isDemo: false },
-        agentGrants: { some: {
-          issuer: principal.issuer, subject: principal.subject,
-          canUpdateTasks: true, revokedAt: null, expiresAt: { gt: new Date() },
-        } },
-      },
+      project: { owner: { isDemo: false }, agentGrants: { some: grant } },
+      OR: [{ assigneeGrantId: null }, { assignee: { is: grant } }],
     },
     data: { state: 'in_progress' },
   });

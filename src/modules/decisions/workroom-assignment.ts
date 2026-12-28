@@ -36,6 +36,7 @@ type Authorize = (tx: Prisma.TransactionClient, item: Item, workerId: string | n
 async function applyAssignment(
   db: PrismaClient, ownerId: string, input: Assignment, authorize: Authorize,
   current: Current = () => true,
+  recipient?: Link | null,
 ) {
   const { itemId, expectedVersion, workerId } = input;
   if (!ownerId || !itemId || !Number.isSafeInteger(expectedVersion) || expectedVersion < 0 || expectedVersion >= 2147483647 ||
@@ -51,25 +52,38 @@ async function applyAssignment(
     const item = await tx.decisionWorkItem.findFirst({ where });
     if (!item || item.status === 'completed' || item.assignedWorkerId === workerId) return null;
     if (!await authorize(tx, item, workerId)) return null;
-    if (workerId !== null) {
-      const capacity = await tx.workroomCapacity.findUnique({ where: { userId_workerId: { userId: ownerId, workerId } } });
-      const used = await tx.decisionWorkItem.aggregate({
-        where: { goal: { userId: ownerId }, assignedWorkerId: workerId, status: { not: 'completed' } },
-        _sum: { points: true },
+    // Only the team command supplies a verified roster entry. Record it under
+    // the owner lock before counting existing project allocations. Every denial
+    // after this point must roll back a newly inserted link.
+    if (recipient) {
+      if (recipient.workerId !== workerId) return null;
+      const { issuer, subject } = recipient;
+      await tx.workroomWorkerLink.createMany({
+        data: [{ ownerId, workerId, issuer, subject }], skipDuplicates: true,
       });
-      if ((used._sum.points ?? 0) + item.points > (capacity?.capacityPoints ?? 20)) return null;
+      if (!await tx.workroomWorkerLink.findFirst({ where: { ownerId, workerId, issuer, subject } })) {
+        throw new AssignmentRejected();
+      }
     }
-    if (await current() !== true) return null;
+    if (workerId !== null) {
+      const [budget] = await tx.$queryRaw<{ fits: boolean }[]>`
+        SELECT workroom_allocation_fits(${ownerId}, ${workerId}, ${item.points}::int, NULL) AS fits`;
+      if (!budget?.fits) {
+        if (recipient) throw new AssignmentRejected();
+        return null;
+      }
+    }
+    if (await current() !== true) throw new AssignmentRejected();
     const result = await tx.decisionWorkItem.updateMany({
       where: { ...where, goalId: item.goalId, points: item.points, assignedWorkerId: item.assignedWorkerId, status: { not: 'completed' } },
       data: { assignedWorkerId: workerId, assignmentVersion: { increment: 1 } },
     });
-    if (await current() !== true) throw new AssignmentExpired();
+    if (await current() !== true || (recipient && result.count !== 1)) throw new AssignmentRejected();
     return result.count === 1 ? { itemId, workerId, assignmentVersion: expectedVersion + 1 } : null;
   }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
 }
 
-class AssignmentExpired extends Error {}
+class AssignmentRejected extends Error {}
 
 type Link = Readonly<{ workerId: string; issuer: string; subject: string; enrollmentVersion: number }>;
 
@@ -104,6 +118,11 @@ export async function assignTeamWorkroomItem(db: PrismaClient, host: AssignmentH
           AND 'goals:write' = ANY(g.scopes) FOR SHARE OF g, m, goal`;
       if (!access) return false;
       expiry = access.expiresAt.getTime();
+      const knownActor = await tx.workroomWorkerLink.findFirst({ where: {
+        ownerId, OR: [{ workerId: actor.workerId }, { issuer: actor.issuer, subject: actor.subject }],
+      } });
+      if (knownActor && (knownActor.workerId !== actor.workerId || knownActor.issuer !== actor.issuer
+        || knownActor.subject !== actor.subject)) return false;
       if (access.role !== 'orchestrator') {
         if (access.role !== 'worker' || (access.mcpAssigneeId !== null && access.mcpAssigneeId !== access.id)) return false;
         if (workerId === null) return item.assignedWorkerId === actor.workerId;
@@ -115,9 +134,9 @@ export async function assignTeamWorkroomItem(db: PrismaClient, host: AssignmentH
           AND "enrollmentVersion" = ${target.enrollmentVersion} AND "revokedAt" IS NULL FOR SHARE`;
       return !!member && (member.id === access.id) === (workerId === actor.workerId)
         && (member.role === 'orchestrator' || access.mcpAssigneeId === null || access.mcpAssigneeId === member.id);
-    }, async () => await confirmed(current) && Date.now() < expiry);
+    }, async () => await confirmed(current) && Date.now() < expiry, target);
   } catch (error) {
-    if (error instanceof AssignmentExpired) return null;
+    if (error instanceof AssignmentRejected) return null;
     throw error;
   }
 }

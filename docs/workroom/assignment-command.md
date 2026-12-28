@@ -39,3 +39,21 @@ Orchestrators can hand off within the team, but not to someone who lacks access
 to the parent Goal. Releases also check authorization. Revocation, stale links,
 unsharing and a lost run deny the operation. Run team-workroom-assignment.integration.test.ts
 with the same disposable database environment as the owner test.
+
+### Shared accounting candidate (local, not deployed)
+
+A successful team allocation records its verified target roster link in the same
+transaction. The owner-scoped worker ID and issuer/subject pair are each unique.
+Conflicts are denied, never rebound. Capacity checks include existing project
+tasks for that principal, even before the first link is committed. A denial,
+lost run or version race rolls back the link and the assignment together.
+The link is historical attribution, not membership or a grant. Recheck the
+current enrollment, host, project and operation at every permission boundary.
+Read confirmation, roster display and revocation never authorize allocation.
+No provisioning endpoint or background backfill is added. A project-first
+assignment without a trusted mapping still needs a roster source. Unknown
+unfinished estimates for a mapped recipient block new capacity allocations.
+Do not enable a live writer based on a local fixture host.
+
+Regression: workroom-roster-binding.postgres.test.ts plus
+workroom-allocation.postgres.test.ts on the disposable database described above.

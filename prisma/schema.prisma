@@ -57,6 +57,7 @@ model User {
   mcpOAuthTokens          McpOAuthToken[]
   wishlistItems           WishlistItem[]
   workroomCapacities      WorkroomCapacity[]
+  workroomWorkerLinks     WorkroomWorkerLink[]
   todos                   Todo[]
   workroomProjects        WorkroomProject[]
 }
@@ -1008,13 +1009,45 @@ model WorkroomProject {
   sourceUrl    String?
   owner        User           @relation(fields: [ownerId], references: [id], onDelete: Restrict)
   tasks        WorkroomTask[]
+  epics        WorkroomEpic[]
   agentGrants  WorkroomAgentGrant[]
 
   @@index([ownerId])
   @@unique([ownerId, sourceUrl])
 }
 
+model WorkroomEpic {
+  id        String          @id @default(cuid())
+  projectId String
+  key       String
+  title     String
+  summary   String
+  criteria  String[]
+  createdAt DateTime        @default(now())
+  project   WorkroomProject @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  tasks     WorkroomTask[]
+
+  @@unique([projectId, id])
+  @@unique([projectId, key])
+}
+
+// Trusted roster accounting only. No permissions or membership inferred.
+model WorkroomWorkerLink {
+  ownerId  String
+  workerId String
+  issuer   String
+  subject  String
+  owner    User @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+
+  @@id([ownerId, workerId])
+  @@unique([ownerId, issuer, subject])
+}
+
 model WorkroomTask {
+  assignmentRevision String? @db.Uuid
+  points Int?
+  epicId      String?
+  epic        WorkroomEpic? @relation(fields: [projectId, epicId], references: [projectId, id], onDelete: Restrict, onUpdate: Restrict)
   id          String          @id @default(cuid())
   projectId   String
   title       String
@@ -1025,6 +1058,7 @@ model WorkroomTask {
   project     WorkroomProject @relation(fields: [projectId], references: [id], onDelete: Restrict)
   assigneeGrantId String?
   assignee WorkroomAgentGrant? @relation(fields: [projectId, assigneeGrantId], references: [projectId, id], onDelete: Restrict, onUpdate: Restrict)
+  handoffs    WorkroomHandoff[]
   deliveries  WorkroomDeliveryReceipt[]
   issueSubmissions WorkroomIssueSubmission[]
 
@@ -1044,6 +1078,7 @@ model WorkroomAgentGrant {
   canClaimTasks  Boolean         @default(false)
   ownerClaimExpiresAt DateTime?
   ownerClaimVersion String? @db.Uuid
+  canHandoffOwnTasks Boolean @default(false)
   canAssignTasks Boolean         @default(false)
   canBeAssignedTasks Boolean     @default(false)
   expiresAt      DateTime
@@ -1124,4 +1159,19 @@ model WorkroomPrivateOwnerComparison {
   pairing        WorkroomPrivateOwnerPairing @relation(fields: [transactionId], references: [id], onDelete: NoAction, onUpdate: NoAction)
 
   @@unique([issuer, conversationId])
+}
+
+
+// One immutable transfer per task revision. Receipt acknowledgement is not task progress.
+model WorkroomHandoff {
+  revision    String    @id @db.Uuid
+  taskId      String
+  fromGrantId String
+  toGrantId   String
+  note        String
+  createdAt   DateTime  @default(now())
+  pickedUpAt  DateTime?
+  task        WorkroomTask @relation(fields: [taskId], references: [id], onDelete: Restrict)
+
+  @@index([taskId])
 }
