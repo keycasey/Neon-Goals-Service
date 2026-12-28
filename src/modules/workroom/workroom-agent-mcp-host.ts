@@ -30,6 +30,7 @@ export async function createDiscordWorkroomMcp(
   readAdmittedRun: () => DiscordRunAdmission | undefined,
   resolveWorkroomPolicy: (conversationId: string) => Promise<unknown>,
   port: WorkroomMcpPort,
+  allowOperation?: (operation: WorkroomMcpOperation) => Promise<boolean>,
 ) {
   try {
     const admission = readAdmittedRun();
@@ -54,7 +55,8 @@ export async function createDiscordWorkroomMcp(
         const current = await currentPolicy();
         return current.issuer === issuer && current.subject === subject
           && current.projectId === projectId && current.persistedDiscordBinding === persistedDiscordBinding
-          && current.operations.includes(operation);
+          && current.operations.includes(operation)
+          && (!allowOperation || await allowOperation(operation) === true);
       },
     );
   } catch {
