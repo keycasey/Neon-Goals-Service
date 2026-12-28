@@ -1,4 +1,4 @@
-import {Body, ConflictException, Controller, Header, Inject, NotFoundException, Optional, Post, UseGuards} from '@nestjs/common';
+import {Body, ConflictException, Controller, Get, Header, Inject, NotFoundException, Optional, Post, Req, UseGuards} from '@nestjs/common';
 import {ConfigService} from '@nestjs/config';
 import {CurrentUser} from '../../common/decorators/current-user.decorator';
 import {JwtAuthGuard} from '../../common/guards/jwt-auth.guard';
@@ -8,6 +8,8 @@ import {previewTeamEnrollment, type CandidateLookup} from './team-enrollment-pre
 import {EnrollmentReviews} from './team-enrollment-reviews';
 import {readWorkroomPilotComparison,workroomPilotOwnerMatches} from './workroom-pilot-comparison';
 import {z} from 'zod';
+import type {Request} from 'express';
+import {openWorkroomSetupCustody} from './workroom-owner-setup-custody';
 
 const teamIntent=z.strictObject({action:z.literal('prepare_pilot_team')});
 const workerIntent=z.strictObject({action:z.literal('prepare_pilot_worker')});
@@ -26,12 +28,27 @@ export class WorkroomOwnerPilotController {
   return comparison;
  }
 
+ @Get('setup-status')
+ @Header('Cache-Control','private, no-store')
+ async setupStatus(@CurrentUser('userId') ownerId:string,@Req() request:Request){
+  const comparison=await this.policy(ownerId);
+  if(!this.config.get('WORKROOM_PAIRING_CUSTODY_DIR'))throw new NotFoundException();
+  const custody=await openWorkroomSetupCustody(this.db,this.config,comparison,ownerId,request)
+    .catch(()=>{throw new NotFoundException();});
+  if(!custody)throw new NotFoundException();
+  const teams=await this.db.goalMcpTeam.findMany({where:{ownerId},take:2,select:{id:true}});
+  const teamPrepared=teams.length===1&&await custody.verifyTeam(teams[0].id);
+  return {setupAvailable:true,teamPrepared};
+ }
+
  @Post('team')
  @Header('Cache-Control','private, no-store')
- async prepareTeam(@CurrentUser('userId') ownerId:string,@Body() body:unknown){
-  await this.policy(ownerId);
+ async prepareTeam(@CurrentUser('userId') ownerId:string,@Body() body:unknown,@Req() request:Request){
+  const comparison=await this.policy(ownerId);
   if(!teamIntent.safeParse(body).success)throw new ConflictException('Explicit pilot setup required');
-  return this.db.$transaction(async tx=>{
+  const custody=await openWorkroomSetupCustody(this.db,this.config,comparison,ownerId,request)
+    .catch(()=>{throw new NotFoundException();});
+  const prepared=await this.db.$transaction(async tx=>{
    const rows=await tx.$queryRaw<{id:string}[]>`
     SELECT id FROM "User" WHERE id=${ownerId} AND NOT "isDemo" FOR UPDATE`;
    if(rows.length!==1)throw new NotFoundException();
@@ -40,16 +57,22 @@ export class WorkroomOwnerPilotController {
    if(!teams.length)await tx.goalMcpTeam.create({data:{ownerId},select:{id:true}});
    return {teamPrepared:true};
   },{isolationLevel:'ReadCommitted'});
+  if(custody)await custody.stageTeam().catch(()=>{throw new ConflictException('Team prepared, but custody handoff was not verified');});
+  return prepared;
  }
 
  @Post('worker')
  @Header('Cache-Control','private, no-store')
- async prepareWorker(@CurrentUser('userId') ownerId:string,@Body() body:unknown){
-  const {conversationId,issuer}=await this.policy(ownerId);
+ async prepareWorker(@CurrentUser('userId') ownerId:string,@Body() body:unknown,@Req() request:Request){
+  const comparison=await this.policy(ownerId);
+  const {conversationId,issuer}=comparison;
   if(!workerIntent.safeParse(body).success||!this.lookup)throw new ConflictException('Exact pilot worker is unavailable');
   const teams=await this.db.goalMcpTeam.findMany({where:{ownerId},take:2,select:{id:true}});
   if(teams.length!==1)throw new ConflictException('Pilot team has not been selected');
   const teamId=teams[0].id;
+  const custody=await openWorkroomSetupCustody(this.db,this.config,comparison,ownerId,request)
+    .catch(()=>{throw new NotFoundException();});
+  if(custody&&!await custody.verifyTeam(teamId))throw new ConflictException('Team custody handoff was not verified');
   const lookup:CandidateLookup=async(candidateOwner,candidateTeam)=>{
    if(candidateOwner!==ownerId||candidateTeam!==teamId)return [];
    const matches=(await this.lookup!(ownerId,teamId)).filter(row=>row.conversationId===conversationId);

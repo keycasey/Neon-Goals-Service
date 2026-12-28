@@ -1,3 +1,5 @@
+import { WorkroomOwnerPairingController } from './workroom-owner-pairing.controller';
+import { WorkroomOwnerPairingRuntime } from './workroom-owner-pairing.runtime';
 import { WorkroomAgentReadsController } from '../workroom/workroom-agent-reads.controller';
 import { WorkroomOwnerPilotController } from './workroom-owner-pilot.controller';
 import { ProjectLinksController } from './project-links.controller';
@@ -16,8 +18,8 @@ import { TodosModule } from '../todos/todos.module';
 
 @Module({
   imports: [GoalsModule, AuthModule, WishlistModule, TodosModule],
-  controllers: [McpController, McpOAuthController, TeamAccessController, ProjectLinksController, WorkroomAgentReadsController, WorkroomOwnerPilotController],
-  providers: [McpAuthGuard, McpServerFactory,
+  controllers: [McpController, McpOAuthController, TeamAccessController, ProjectLinksController, WorkroomAgentReadsController, WorkroomOwnerPilotController, WorkroomOwnerPairingController],
+  providers: [McpAuthGuard, McpServerFactory, WorkroomOwnerPairingRuntime,
     { provide: TEAM_CANDIDATES, inject: [ConfigService], useFactory: ombCandidates },
   ],
 })

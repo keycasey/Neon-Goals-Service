@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
 import { AppModule } from './app.module';
@@ -31,6 +32,10 @@ async function bootstrap() {
   const port = Number(process.env.PORT ?? 3001);
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error('PORT must be an integer between 1 and 65535');
+  }
+  const pairingFile=process.env.WORKROOM_PAIRING_SERVING_FILE;
+  if (port===3001 && process.env.WORKROOM_PAIRING_PROCESS_ROLE==='serving' && pairingFile && existsSync(pairingFile)) {
+    app.enableShutdownHooks(['SIGINT','SIGTERM']);
   }
   await app.listen(port, process.env.HOST || undefined);
   console.log(`🚀 Neon Goals API running on http://localhost:${port}`);

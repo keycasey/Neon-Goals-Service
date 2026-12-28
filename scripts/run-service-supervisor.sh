@@ -30,7 +30,10 @@ trap handle_stop TERM INT
 trap cleanup EXIT
 
 while true; do
-  env NODE_ENV=production \
+  env PORT=3001 \
+    WORKROOM_PAIRING_PROCESS_ROLE=serving \
+    WORKROOM_PAIRING_SERVING_FILE="$state_dir/workroom-pairing/serving.json" \
+    NODE_ENV=production \
     MCP_ENABLED=true \
     MCP_OAUTH_ENABLED=true \
     MCP_PUBLIC_BASE_URL=https://goals.keycasey.com/api \
@@ -39,10 +42,13 @@ while true; do
   child_pid=$!
   wait "$child_pid"
   service_exit=$?
-  child_pid=
   if [ "$stop_requested" = "true" ]; then
+    # Preserve the supervisor lock until the child has released Unix sockets.
+    wait "$child_pid" 2>/dev/null || true
+    child_pid=
     exit 0
   fi
+  child_pid=
   printf '%s service exited with code %s; restarting in 2s\n' "$(date -u +%FT%TZ)" "$service_exit" >>"$state_dir/service.log"
   sleep 2
 done
