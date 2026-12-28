@@ -31,9 +31,11 @@ export function createWorkroomMcpPolicyResolver(
   };
 }
 
-async function readCurrentGrant(db: Pick<PrismaClient, '$queryRaw'>, scope: Prisma.Sql) {
+async function readCurrentGrant(db: Pick<PrismaClient, '$queryRaw'>, scope: Prisma.Sql, allowOwnerClaim = false) {
   const [grant] = await db.$queryRaw<(Grant & WorkroomMcpBinding)[]>`
-    SELECT g.issuer, g.subject, g."projectId", g."canReadTasks", g."canClaimTasks",
+    SELECT g.issuer, g.subject, g."projectId", g."canReadTasks",
+      (g."canClaimTasks" OR (${allowOwnerClaim} AND COALESCE(
+        g."ownerClaimExpiresAt" > (statement_timestamp() AT TIME ZONE 'UTC'), false))) AS "canClaimTasks",
       g."canUpdateTasks", g."canAssignTasks"
     FROM "WorkroomAgentGrant" g
     JOIN "WorkroomProject" p ON p.id = g."projectId"
@@ -65,7 +67,7 @@ export function createPersistedDiscordWorkroomMcpPolicyResolver(
     const enabled = await readEnabledOperations(conversationId);
     if (!enabled?.length) return;
     const grant = await readCurrentGrant(db, Prisma.sql`
-      g.issuer = ${issuer} AND g."discordConversationId" = ${conversationId}`);
+      g.issuer = ${issuer} AND g."discordConversationId" = ${conversationId}`, true);
     if (!grant) return;
     return { conversationId, issuer, subject: grant.subject, projectId: grant.projectId, persistedDiscordBinding: true as const,
       operations: discover(grant, new Set(enabled)) };
