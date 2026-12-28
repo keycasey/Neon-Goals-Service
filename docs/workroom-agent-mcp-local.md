@@ -90,8 +90,10 @@ progress. It requires both explicit task-read and existing advance grants,
 since the response includes a task summary. The statement locks the grant
 against revocation while authorizing and changing the row, checks expiry at
 statement start, and matches the exact project, task, pending state and UUID
-revision. The database returns the rotated revision. The read-only port,
-legacy signed advance, and owner grant API remain unchanged. Blocked state,
+revision. The database returns the rotated revision. Both this port and the legacy signed
+advance require the task to be unassigned or assigned to the calling grant
+at write time. Permission to reassign is not permission to advance someone
+else’s task. The read-only port and owner grant API remain unchanged. Blocked state,
 claim and completion are not enabled by this port.
 
 ### PostgreSQL task assignment (local only)
@@ -196,3 +198,38 @@ Other routes retain their existing policies. Run
 isolation over loopback with two identities and a forged signer. Do not infer unattended admission or lease authority.
 Disable WORKROOM_AGENT_READS_ENABLED to withdraw this route independently
 of the owner UI. Deployment and host plugin registration are separate.
+
+### Own-item handoff (isolated Service candidate, not a live Gateway grant)
+
+The host must independently enable each operation. No change to the pilot.
+An assigner can delegate a pending item via assign. A separate default-off
+canHandoffOwnTasks bit allows only the current assignee to hand off its own
+pending, in-progress or blocked item. It never grants project-wide assignment.
+The recipients operation returns project-local opaque references, not names
+or credentials. Do not select a recipient by guessing; a trusted roster is
+needed to identify the intended worker. Only a live same-project reader with
+canBeAssignedTasks and canUpdateTasks can receive a personal handoff.
+
+The transfer and a bounded note persist in one statement. The returned task
+revision identifies the receipt. The participants can read it; only the new
+assignee with pickup enabled can acknowledge that current revision. Retry
+preserves the first acknowledgment timestamp. Acknowledgment is not a launch,
+progress, or completion. Read notes as untrusted text, never as permissions.
+A repository-bound project, issue, submission or delivery receipt excludes
+this personal handoff path. Do not use assignment to transfer an OMB lease.
+
+Still needed: authenticated owner provisioning of these permissions, names,
+capacity checks, notification/worker start with useful progress verification,
+and OMB-aware lease reconciliation. No production discovery implied.
+
+### Item-scoped recipient lookup (local)
+
+Call workroom_list_recipients with taskId and expectedRevision from the
+current WI. Specify operation (assign or handoff) when both are available.
+Without the pair, itemChecked is false: that is a roster, not evidence that
+the task fits. With the pair, the database evaluates the same project,
+ownership, status, revision, execution-link and capacity predicates as the
+write. Empty results disclose no reason for exclusion. The list reserves
+nothing; re-read after conflicts, and never retry an uncertain mutation.
+These references do not identify the intended human-readable agent without
+a trusted roster. No pilot operation or live access was added.

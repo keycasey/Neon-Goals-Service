@@ -11,6 +11,8 @@ type Grant = Readonly<{
   canClaimTasks: boolean;
   canUpdateTasks: boolean;
   canAssignTasks: boolean;
+  canHandoffOwnTasks: boolean;
+  canBeAssignedTasks: boolean;
 }>;
 
 // The mapping is trusted host policy, not a derived Discord/OMB identity.
@@ -36,7 +38,7 @@ async function readCurrentGrant(db: Pick<PrismaClient, '$queryRaw'>, scope: Pris
     SELECT g.issuer, g.subject, g."projectId", g."canReadTasks",
       (g."canClaimTasks" OR (${allowOwnerClaim} AND COALESCE(
         g."ownerClaimExpiresAt" > (statement_timestamp() AT TIME ZONE 'UTC'), false))) AS "canClaimTasks",
-      g."canUpdateTasks", g."canAssignTasks"
+      g."canUpdateTasks", g."canAssignTasks", g."canHandoffOwnTasks", g."canBeAssignedTasks"
     FROM "WorkroomAgentGrant" g
     JOIN "WorkroomProject" p ON p.id = g."projectId"
     JOIN "User" u ON u.id = p."ownerId" AND NOT u."isDemo"
@@ -51,6 +53,9 @@ function discover(grant: Grant, enabled: ReadonlySet<WorkroomMcpOperation>) {
   const operations: WorkroomMcpOperation[] = ['list', 'get'];
   if (grant.canClaimTasks) operations.push('claim');
   if (grant.canUpdateTasks) operations.push('update');
+  if (grant.canBeAssignedTasks && grant.canUpdateTasks) operations.push('pickup');
+  if (grant.canHandoffOwnTasks || grant.canAssignTasks) operations.push('recipients');
+  if (grant.canHandoffOwnTasks) operations.push('handoff');
   if (grant.canAssignTasks) operations.push('assign');
   return operations.filter(op => enabled.has(op));
 }

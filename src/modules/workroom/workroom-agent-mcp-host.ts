@@ -17,7 +17,7 @@ const policy = z.strictObject({
   subject: id,
   projectId: id,
   persistedDiscordBinding: z.literal(true).optional(),
-  operations: z.array(z.enum(['list', 'get', 'claim', 'update', 'assign'])).max(5),
+  operations: z.array(z.enum(['list', 'get', 'claim', 'update', 'assign', 'handoff', 'pickup', 'recipients'])).max(8),
 });
 
 /**
