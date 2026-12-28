@@ -33,10 +33,22 @@ export function workroomPilotConfigured(config:ConfigService){
   .some(key=>config.get(key)!==undefined)||config.get('WORKROOM_OWNER_PILOT_SETUP_ENABLED')==='true';
 }
 
-function derive(policy:PilotComparison,purpose:'owner'|'team',...ids:string[]){
+function derive(policy:Pick<PilotComparison,"salt"|"issuer"|"conversationId">,purpose:'owner'|'team',...ids:string[]){
  return createHash('sha256').update(JSON.stringify([
   WORKROOM_PILOT_PIN_VERSION,purpose,policy.salt,policy.issuer,policy.conversationId,...ids,
  ]),'utf8').digest();
+}
+
+// Service-host custody only. Never serialize these values to owner clients.
+export function deriveWorkroomPilotOwnerPin(
+ policy:Pick<PilotComparison,"salt"|"issuer"|"conversationId">,ownerId:string){
+ if(!id.test(ownerId))throw new Error('Workroom comparison unavailable');
+ return derive(policy,'owner',ownerId).toString('hex');
+}
+
+export function deriveWorkroomPilotTeamPin(policy:PilotComparison,ownerId:string,teamId:string){
+ if(!workroomPilotOwnerMatches(policy,ownerId)||!id.test(teamId))throw new Error('Workroom comparison unavailable');
+ return derive(policy,'team',ownerId,teamId).toString('hex');
 }
 
 function compare(pin:string,expected:Buffer){

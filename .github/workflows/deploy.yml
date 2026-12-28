@@ -35,6 +35,8 @@ jobs:
           bun run prisma:migrate
           PM2_HOME=/home/ec2-user/.pm2-neon-goals pm2 kill || true
           env PORT=3002 \
+            WORKROOM_PAIRING_PROCESS_ROLE=probe \
+            WORKROOM_OWNER_PAIRING_ENABLED=false \
             NODE_ENV=production \
             MCP_ENABLED=true \
             MCP_OAUTH_ENABLED=true \

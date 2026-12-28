@@ -1093,3 +1093,35 @@ model WorkroomIssueSubmission {
 
   @@id([repositoryId, dedupeKey])
 }
+
+// Private owner pairing state. The single-live-window partial index and
+// paired-witness CHECK constraints are owned by the SQL migration.
+model WorkroomPrivateOwnerPairing {
+  id                   String   @id @db.Uuid
+  scope                Json     @db.JsonB
+  expiresAt            DateTime @db.Timestamptz(6)
+  endedAt              DateTime? @db.Timestamptz(6)
+  ownerRef             String?
+  browserBinding       String?
+  phrase               String?
+  viewId               String?  @db.Uuid
+  launchMessageId      String?
+  prepareInteractionId String?
+  privateMessageId     String?
+  discordReceipt       String?
+  confirmedAt          DateTime? @db.Timestamptz(6)
+  comparison           WorkroomPrivateOwnerComparison?
+}
+
+model WorkroomPrivateOwnerComparison {
+  transactionId  String   @id @db.Uuid
+  issuer         String
+  conversationId String
+  salt           String
+  ownerPin       String
+  teamPin        String?
+  validUntil     DateTime @db.Timestamptz(6)
+  pairing        WorkroomPrivateOwnerPairing @relation(fields: [transactionId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@unique([issuer, conversationId])
+}
