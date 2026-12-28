@@ -34,7 +34,9 @@ async function bootstrap() {
     throw new Error('PORT must be an integer between 1 and 65535');
   }
   const pairingFile=process.env.WORKROOM_PAIRING_SERVING_FILE;
-  if (port===3001 && process.env.WORKROOM_PAIRING_PROCESS_ROLE==='serving' && pairingFile && existsSync(pairingFile)) {
+  const claimFile = process.env.WORKROOM_CLAIM_SERVING_FILE;
+  if (port === 3001 && process.env.WORKROOM_PAIRING_PROCESS_ROLE === 'serving'
+    && ((pairingFile && existsSync(pairingFile)) || claimFile)) {
     app.enableShutdownHooks(['SIGINT','SIGTERM']);
   }
   try {

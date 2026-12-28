@@ -13,7 +13,7 @@ test('protected claim config is absent-by-default and accepts only a private exa
     policy: {
       guildId: '100000000000000001', parentId: '100000000000000002', conversationId: '100000000000000003',
       senderId: '100000000000000004', accountId: 'fixture', issuer: 'fixture', subject: 'worker',
-      projectId: 'project', ownerId: 'owner', teamId: 'team', memberId: 'member', syntheticTaskId: 'task',
+      projectId: 'project', syntheticTaskId: 'task',
       route: { instance: 'instance', boardId: 'board', publisherId: 'publisher', assigneeId: 'worker' },
     },
   };
@@ -33,6 +33,8 @@ test('protected claim config is absent-by-default and accepts only a private exa
     await write({ ...expected, policy: { ...expected.policy, conversationId: expected.policy.guildId } });
     await rejects();
     await write({ ...expected, comparisonKey: 'invalid-key' });
+    await rejects();
+    await write({ ...expected, policy: { ...expected.policy, ownerId: 'raw-fixture-owner' } });
     await rejects();
     await write({ ...expected, canUpdateTasks: true });
     await rejects();

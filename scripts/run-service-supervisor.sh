@@ -49,6 +49,7 @@ PYTHON
   env "${pairing_env[@]}" PORT=3001 \
     WORKROOM_PAIRING_PROCESS_ROLE=serving \
     WORKROOM_PAIRING_SERVING_FILE="$state_dir/workroom-pairing/serving.json" \
+    WORKROOM_CLAIM_SERVING_FILE="$state_dir/workroom-claim/serving.json" \
     NODE_ENV=production \
     MCP_ENABLED=true \
     MCP_OAUTH_ENABLED=true \

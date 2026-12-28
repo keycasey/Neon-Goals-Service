@@ -4,15 +4,15 @@ import { dirname, isAbsolute, normalize } from 'node:path';
 import { z } from 'zod/v4';
 import type { startWorkroomPrivateClaimServiceHost } from './workroom-private-claim-service-host';
 
-type Policy = Parameters<typeof startWorkroomPrivateClaimServiceHost>[0]['policy'];
+type Policy = Omit<Parameters<typeof startWorkroomPrivateClaimServiceHost>[0]['policy'], 'ownerId' | 'teamId' | 'memberId'>;
 const id = z.string().regex(/^[A-Za-z0-9_:-]{1,160}$/);
 const snowflake = z.string().regex(/^\d{17,20}$/);
 const absolute = (value: string) => isAbsolute(value) && normalize(value) === value && !value.includes('\0');
 const socket = z.string().refine(value => absolute(value) && Buffer.byteLength(value) <= 103);
 const policy = z.strictObject({
   guildId: snowflake, parentId: snowflake, conversationId: snowflake, senderId: snowflake, accountId: id,
-  issuer: z.string().regex(/^\S{1,256}$/), subject: id, projectId: id, ownerId: id, teamId: id,
-  memberId: id, syntheticTaskId: id,
+  issuer: z.string().min(1).max(256).refine(value => !/\s/.test(value)), subject: id, projectId: id,
+  syntheticTaskId: id,
   route: z.strictObject({ instance: id, boardId: id, publisherId: id, assigneeId: id }),
 }) satisfies z.ZodType<Policy>;
 const schema = z.strictObject({
