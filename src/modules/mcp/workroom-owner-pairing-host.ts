@@ -12,9 +12,9 @@ export const workroomPairingScopeSchema = z.strictObject({
   senderId: snowflake, applicationId: snowflake, accountId: id,
 });
 type Scope = Readonly<z.output<typeof workroomPairingScopeSchema>>;
-type BrowserProof = Readonly<{ ownerRef: string; sessionBinding: string; assertCurrent: () => void }>;
+export type BrowserProof = Readonly<{ confirmation?: string; ownerRef: string; sessionBinding: string; assertCurrent: () => void }>;
 // Internal verifier output only. Never deserialize this from a request or relay.
-type SettingsWitness = Readonly<{
+export type SettingsWitness = Readonly<{
   ownerRef: string; sessionBinding: string; discordUserId: string; applicationId: string;
   transactionId: string; deadlineMs: number; verifiedAtMs: number; validUntilMs: number;
 }>;
@@ -176,6 +176,14 @@ export function createWorkroomOwnerPairingHost(options: {
       return safe(async tx => {
         const row = await active(tx);
         return { transactionId:row.id, launchBound:row.launchMessageId !== null };
+      });
+    },
+    settingsDeadline(transactionId: string, proof: BrowserProof) {
+      return safe(async tx => {
+        const row = await active(tx, transactionId);
+        await assertBrowser(tx, proof, row);
+        await assertTime(tx, row);
+        return row.expiresAt.getTime();
       });
     },
     beginBrowser(proof: BrowserProof) {

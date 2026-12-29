@@ -1,3 +1,5 @@
+import { createSettingsOAuth } from './workroom-settings-oauth';
+import type { BrowserProof } from './workroom-owner-pairing-host';
 import { Injectable, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { isAbsolute, normalize } from 'node:path';
@@ -15,6 +17,7 @@ const value = (config: ConfigService, key: string) => config.get<string>(key);
 
 @Injectable()
 export class WorkroomOwnerPairingRuntime implements OnModuleInit, OnModuleDestroy {
+  #settings?: ReturnType<typeof createSettingsOAuth>;
   #core?: Core;
   #custody?: Custody;
   #listener?: Listener;
@@ -70,9 +73,11 @@ export class WorkroomOwnerPairingRuntime implements OnModuleInit, OnModuleDestro
         return active && { issuer:active.issuer, conversationId:active.conversationId };
       },
     });
+    const isExpectedOwner = (proof:BrowserProof) => !!stillExact() && matchesPairingOwner(serving,proof.ownerRef);
+    const settings = createSettingsOAuth(scope,isExpectedOwner);
     const pairing = createWorkroomOwnerPairingHost({
       db:this.db, readPolicy:stillExact, stageVerifiedOwner:custody.stageVerifiedOwner,
-      isExpectedOwner: proof => !!stillExact() && matchesPairingOwner(serving,proof.ownerRef),
+      isExpectedOwner, settings,
       async verifyDiscordReceipt(receipt) {
         // Only the authenticated dedicated pairing return listener writes this
         // confirmation, after a same-interaction challenge and exact private
@@ -98,6 +103,7 @@ export class WorkroomOwnerPairingRuntime implements OnModuleInit, OnModuleDestro
       throw error;
     }
     this.#listener = listener;
+    this.#settings = settings;
     this.#core = pairing;
     this.#custody = custody;
   }
@@ -108,11 +114,26 @@ export class WorkroomOwnerPairingRuntime implements OnModuleInit, OnModuleDestro
     this.#operator = undefined;
     const pairing = this.#core;
     this.#listener = undefined;
+    this.#settings = undefined;
     this.#core = undefined;
     this.#custody = undefined;
     this.#serving = undefined;
     await Promise.all([listener?.close(),operator?.close()]);
     await pairing?.clearExpired();
+  }
+
+  async startSettings(id:string, proof:BrowserProof) {
+    const deadline = await this.#core?.settingsDeadline(id,proof);
+    return deadline ? this.#settings?.start(id,deadline,proof) : null;
+  }
+
+  async exchangeSettings(state:string, code:string, proof:BrowserProof) {
+    const result = await this.#settings?.exchange(state,code,proof);
+    return result && await this.#core?.settingsDeadline(result.transactionId,proof) ? result : null;
+  }
+
+  confirmSettings(id:string, confirmation:string, proof:BrowserProof) {
+    return this.#core?.completeSettings(id,{...proof,confirmation}) ?? null;
   }
 
   beginBrowser(...args: Parameters<Core['beginBrowser']>) {

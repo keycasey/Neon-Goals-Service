@@ -53,4 +53,23 @@ export class WorkroomOwnerPairingController {
     if (!result) throw new NotFoundException();
     return result;
   }
+
+  @Post('settings')
+  @Header('Cache-Control','private, no-store')
+  async settings(@Req() request: GatedRequest, @Body() body: unknown) {
+    const nonce = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+    const transactionId = z.string().uuid();
+    const input = z.discriminatedUnion('action', [
+      z.strictObject({ action:z.literal('start'), transactionId }),
+      z.strictObject({ action:z.literal('exchange'), state:nonce, code:z.string().regex(/^[A-Za-z0-9._~-]{1,512}$/) }),
+      z.strictObject({ action:z.literal('confirm'), transactionId, confirmation:nonce }),
+    ]).safeParse(body);
+    if (!input.success) throw new NotFoundException();
+    const data = input.data, proof = this.proof(request);
+    const result = data.action === 'start' ? await this.runtime.startSettings(data.transactionId,proof)
+      : data.action === 'exchange' ? await this.runtime.exchangeSettings(data.state,data.code,proof)
+      : await this.runtime.confirmSettings(data.transactionId,data.confirmation,proof);
+    if (!result) throw new NotFoundException();
+    return result;
+  }
 }
