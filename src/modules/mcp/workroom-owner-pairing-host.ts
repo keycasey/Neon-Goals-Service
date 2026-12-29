@@ -13,6 +13,11 @@ export const workroomPairingScopeSchema = z.strictObject({
 });
 type Scope = Readonly<z.output<typeof workroomPairingScopeSchema>>;
 type BrowserProof = Readonly<{ ownerRef: string; sessionBinding: string; assertCurrent: () => void }>;
+// Internal verifier output only. Never deserialize this from a request or relay.
+type SettingsWitness = Readonly<{
+  ownerRef: string; sessionBinding: string; discordUserId: string; applicationId: string;
+  transactionId: string; deadlineMs: number; verifiedAtMs: number; validUntilMs: number;
+}>;
 type DiscordProof = Readonly<{
   scope: Scope; interactionId: string; originMessageId: string; originPrivate: boolean; assertCurrent: () => void;
 }>;
@@ -37,6 +42,13 @@ export function createWorkroomOwnerPairingHost(options: {
   verifyDiscordReceipt: (context: Readonly<{
     transactionId: string; viewId: string; interactionId: string; privateMessageId: string; scope: Scope; confirmedAt: Date;
   }>) => Promise<boolean>;
+  // Optional trusted, local, one-use verifier. It must independently establish
+  // the expected Neon owner and a fresh Discord identity before this call.
+  // No network I/O while holding the pairing row lock.
+  settings?: {
+    isExpectedOwner: (proof: BrowserProof) => boolean;
+    consume: (transactionId: string, proof: BrowserProof) => SettingsWitness | undefined;
+  };
   // Produce a host-private outbox record in the same database transaction.
   // This must not publish a pin, create a grant/team/worker or perform outbound I/O.
   stageVerifiedOwner: (tx: Tx, binding: Readonly<{ transactionId: string; ownerRef: string; scope: Scope }>) => Promise<void>;
@@ -70,7 +82,8 @@ export function createWorkroomOwnerPairingHost(options: {
   };
   async function assertBrowser(tx: Tx, proof: BrowserProof, row?: Row) {
     proof.assertCurrent();
-    if (!id.safeParse(proof.ownerRef).success || !binding.safeParse(proof.sessionBinding).success
+    if ((options.settings && options.settings.isExpectedOwner(proof) !== true)
+      || !id.safeParse(proof.ownerRef).success || !binding.safeParse(proof.sessionBinding).success
       || (row && (row.ownerRef !== proof.ownerRef || row.browserBinding !== proof.sessionBinding))
       || !await tx.user.findFirst({ where: { id: proof.ownerRef, isDemo: false }, select: { id: true } })) {
       throw new Error('Pairing unavailable');
@@ -82,6 +95,22 @@ export function createWorkroomOwnerPairingHost(options: {
     if (!snowflake.safeParse(proof.interactionId).success || !snowflake.safeParse(proof.originMessageId).success || !sameScope(proof.scope, scope)) {
       throw new Error('Pairing unavailable');
     }
+  }
+  async function stageAndEnd(tx: Tx, row: Row, proof: BrowserProof, recheck: () => void) {
+    await assertTime(tx, row);
+    assertPolicyCurrent(row.scope);
+    proof.assertCurrent();
+    recheck();
+    await options.stageVerifiedOwner(tx, { transactionId: row.id, ownerRef: proof.ownerRef, scope: row.scope });
+    await assertTime(tx, row);
+    assertPolicyCurrent(row.scope);
+    proof.assertCurrent();
+    recheck();
+    const ended = await tx.$executeRaw`UPDATE "WorkroomPrivateOwnerPairing"
+      SET "endedAt" = clock_timestamp(), "phrase" = NULL, "browserBinding" = NULL, "ownerRef" = NULL
+      WHERE "id" = ${row.id}::uuid AND "endedAt" IS NULL AND "expiresAt" > clock_timestamp()`;
+    if (ended !== 1) throw new Error('Pairing unavailable');
+    return { paired: true };
   }
   const display = (row: Row) => ({
     transactionId: row.id, phrase: row.phrase, scopeLabel: 'Private Workroom pilot', expiresAt: row.expiresAt,
@@ -188,17 +217,28 @@ export function createWorkroomOwnerPairingHost(options: {
             interactionId: row.discordReceipt, confirmedAt: row.confirmedAt,
           })) throw new Error('Pairing unavailable');
         await assertBrowser(tx, proof, row);
-        await assertTime(tx, row);
-        assertPolicyCurrent(row.scope);
-        proof.assertCurrent();
-        await options.stageVerifiedOwner(tx, { transactionId: row.id, ownerRef: row.ownerRef, scope: row.scope });
-        await assertTime(tx, row);
-        assertPolicyCurrent(row.scope);
-        proof.assertCurrent();
-        await tx.$executeRaw`UPDATE "WorkroomPrivateOwnerPairing"
-          SET "endedAt" = clock_timestamp(), "phrase" = NULL, "browserBinding" = NULL, "ownerRef" = NULL
-          WHERE "id" = ${row.id}::uuid`;
-        return { paired: true };
+        return stageAndEnd(tx, row, proof, () => {});
+      });
+    },
+    // No view, launch message or fabricated Discord receipt. The trusted
+    // verifier names the original request; this method cannot discover one.
+    completeSettings(transactionId: string, proof: BrowserProof) {
+      return safe(async tx => {
+        if (!options.settings || !windowId.safeParse(transactionId).success)
+          throw new Error('Pairing unavailable');
+        const row = await active(tx, transactionId);
+        await assertBrowser(tx, proof, row.ownerRef === null ? undefined : row);
+        const witness = options.settings.consume(transactionId, proof);
+        if (!witness || witness.transactionId !== row.id || witness.ownerRef !== proof.ownerRef
+          || witness.sessionBinding !== proof.sessionBinding || witness.discordUserId !== row.scope.senderId
+          || witness.applicationId !== row.scope.applicationId || witness.deadlineMs !== row.expiresAt.getTime()
+          || !Number.isSafeInteger(witness.verifiedAtMs) || !Number.isSafeInteger(witness.validUntilMs)
+          || witness.validUntilMs > witness.deadlineMs || witness.validUntilMs - witness.verifiedAtMs > 60_000)
+          throw new Error('Pairing unavailable');
+        return stageAndEnd(tx, row, proof, () => {
+          const now = Date.now();
+          if (now < witness.verifiedAtMs || now >= witness.validUntilMs) throw new Error('Pairing unavailable');
+        });
       });
     },
     // Operator custody only. Exact ID required; works on a disabled or expired
