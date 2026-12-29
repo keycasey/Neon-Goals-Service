@@ -14,6 +14,9 @@ const config = z.strictObject({
   enabled:z.literal(true),
   // Legacy serving files remain readable but cannot open a new owner window.
   expectedOwner:comparison.optional(),
+  // Pin the verified DM recipient independently of the requesting Discord user.
+  // Omission leaves the DM path available but disables Settings OAuth.
+  expectedDiscordOwnerId:z.string().regex(/^\d{17,20}$/).optional(),
   scope:workroomPairingScopeSchema,
   socketPath:abs,
   operatorPath:abs,

@@ -11,7 +11,7 @@ type Transport = (url:string, options:RequestInit) => Promise<Response>;
 // One protected pilot window per process. A new challenge invalidates any
 // earlier callback, including an exchange still in flight. Restart fails closed.
 export function createSettingsOAuth(
-  scope: { applicationId:string; senderId:string },
+  scope: { applicationId:string; expectedDiscordOwnerId:string },
   isExpectedOwner:(proof:BrowserProof)=>boolean,
   send:Transport = fetch,
 ) {
@@ -24,7 +24,7 @@ export function createSettingsOAuth(
       && proof.sessionBinding === request.sessionBinding && Date.now() < request.deadlineMs;
   }
   return {
-    isExpectedOwner,
+    isExpectedOwner, expectedDiscordOwnerId:scope.expectedDiscordOwnerId,
     start(transactionId:string, deadlineMs:number, proof:BrowserProof) {
       const request = { transactionId, deadlineMs, ownerRef:proof.ownerRef, sessionBinding:proof.sessionBinding };
       if (!matches(request,proof)) return null;
@@ -58,7 +58,7 @@ export function createSettingsOAuth(
         });
         if (!response.ok) return null;
         const identity = z.object({ application:z.object({id:z.literal(scope.applicationId)}),
-          user:z.object({id:z.literal(scope.senderId)}), scopes:z.tuple([z.literal('identify')]) }).parse(await response.json());
+          user:z.object({id:z.literal(scope.expectedDiscordOwnerId)}), scopes:z.tuple([z.literal('identify')]) }).parse(await response.json());
         if (attempt !== generation || !matches(request,proof)) return null;
         const verifiedAtMs = Date.now(), confirmation = nonce();
         const validUntilMs = Math.min(request.deadlineMs,verifiedAtMs+60000);

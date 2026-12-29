@@ -48,6 +48,7 @@ export function createWorkroomOwnerPairingHost(options: {
   // the expected Neon owner and a fresh Discord identity before this call.
   // No network I/O while holding the pairing row lock.
   settings?: {
+    readonly expectedDiscordOwnerId: string;
     isExpectedOwner: (proof: BrowserProof) => boolean;
     consume: (transactionId: string, proof: BrowserProof) => SettingsWitness | undefined;
   };
@@ -285,7 +286,8 @@ export function createWorkroomOwnerPairingHost(options: {
         await assertBrowser(tx, proof, row.ownerRef === null ? undefined : row);
         const witness = options.settings.consume(transactionId, proof);
         if (!witness || witness.transactionId !== row.id || witness.ownerRef !== proof.ownerRef
-          || witness.sessionBinding !== proof.sessionBinding || witness.discordUserId !== row.scope.senderId
+          || witness.sessionBinding !== proof.sessionBinding || !snowflake.safeParse(options.settings.expectedDiscordOwnerId).success
+          || witness.discordUserId !== options.settings.expectedDiscordOwnerId
           || witness.applicationId !== row.scope.applicationId || witness.deadlineMs !== row.expiresAt.getTime()
           || !Number.isSafeInteger(witness.verifiedAtMs) || !Number.isSafeInteger(witness.validUntilMs)
           || witness.validUntilMs > witness.deadlineMs || witness.validUntilMs - witness.verifiedAtMs > 60_000)

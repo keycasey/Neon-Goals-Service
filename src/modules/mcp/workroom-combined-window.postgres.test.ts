@@ -13,6 +13,7 @@ test.skipIf(!url)('Gateway-requested window: Settings without DM and one winner 
   const ownerRef = randomUUID(), other = randomUUID();
   const scope = { issuer: randomUUID(), guildId: '111111111111111111', parentId: '222222222222222222',
     conversationId: '333333333333333333', senderId: '444444444444444444', applicationId: '555555555555555555', accountId: 'fixture' };
+  const expectedDiscordOwnerId = '666666666666666666';
   const proof = { ownerRef, sessionBinding: 'a'.repeat(64), assertCurrent() {} };
   const { stageVerifiedOwner } = createWorkroomOwnerPairingCustody({ db, directory: '/unused',
     readScope: () => ({ issuer: scope.issuer, conversationId: scope.conversationId }) });
@@ -20,6 +21,7 @@ test.skipIf(!url)('Gateway-requested window: Settings without DM and one winner 
   let witness: ReturnType<NonNullable<Options['settings']>['consume']>;
   const options: Options = { db, isExpectedOwner: browser => browser.ownerRef === ownerRef, readPolicy: () => scope, stageVerifiedOwner, verifyDiscordReceipt: async () => true };
   const host = createWorkroomOwnerPairingHost({ ...options, settings: {
+    expectedDiscordOwnerId,
     isExpectedOwner: browser => browser.ownerRef === ownerRef,
     consume: () => { const current = witness; witness = undefined; return current; },
   } });
@@ -30,7 +32,7 @@ test.skipIf(!url)('Gateway-requested window: Settings without DM and one winner 
     const [row] = await db.$queryRaw<{expiresAt:Date}[]>`SELECT "expiresAt" FROM "WorkroomPrivateOwnerPairing"
       WHERE id=${transactionId}::uuid`;
     expect(row.expiresAt.getTime()).toBe(intent!.expiresAt);
-    return { transactionId, ownerRef, sessionBinding: proof.sessionBinding, discordUserId: scope.senderId,
+    return { transactionId, ownerRef, sessionBinding: proof.sessionBinding, discordUserId: expectedDiscordOwnerId,
       applicationId: scope.applicationId, deadlineMs: row.expiresAt.getTime(), verifiedAtMs: Date.now(), validUntilMs: Date.now()+30000 };
   };
   const staged = async () => (await db.$queryRaw<{n:number}[]>`SELECT count(*)::int n FROM "WorkroomPrivateOwnerComparison"
@@ -40,6 +42,9 @@ test.skipIf(!url)('Gateway-requested window: Settings without DM and one winner 
     const valid = await open(), key = valid.transactionId;
     expect(await createWorkroomOwnerPairingHost(options).completeSettings(key,proof)).toBeNull();
     expect(await host.beginBrowser({...proof,ownerRef:other})).toBeNull();
+    expect(await host.completeSettings(key,proof)).toBeNull();
+    expect(await staged()).toBe(0);
+    witness = {...valid,discordUserId:scope.senderId};
     expect(await host.completeSettings(key,proof)).toBeNull();
     expect(await staged()).toBe(0);
     witness = valid;

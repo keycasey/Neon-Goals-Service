@@ -54,6 +54,7 @@ async function main() {
     assert(row.untouched);
     const view=await runtime.beginBrowser(proof);
     assert.equal(view.transactionId,transactionId);
+    assert.equal(await runtime.startSettings(transactionId,{...proof,tabKey:"a".repeat(43)}),null);
     assert.equal(await runtime.beginBrowser({...proof,sessionBinding:'b'.repeat(64)}),null);
     assert.equal(await runtime.completeBrowser(transactionId,proof),null);
     assert.equal((await controls.disposeExact(transactionId)).disposed,true);

@@ -29,6 +29,7 @@ async function run(){
   const owner=randomUUID(), other=randomUUID(), salt=randomBytes(32).toString('base64url');
   const scope={issuer:randomUUID(),guildId:'111111111111111111',parentId:'222222222222222222',
     conversationId:'333333333333333333',senderId:'444444444444444444',applicationId:'555555555555555555',accountId:'fixture'};
+  const expectedDiscordOwnerId='666666666666666666';
   const secret=randomBytes(32).toString('hex');
   const config=new ConfigService({PORT:'3001',WORKROOM_PAIRING_PROCESS_ROLE:'serving',WORKROOM_PAIRING_SERVING_FILE:file,JWT_SECRET:secret});
   const runtime=new WorkroomOwnerPairingRuntime(db,config);
@@ -38,7 +39,7 @@ async function run(){
   const base='/api/team-access/projects/pilot/pairing/';
   let app,browser,challenge,exchanges=0,identity='normal';
   try{
-    await writeFile(file,JSON.stringify({enabled:true,directory,scope,socketPath:directory+'/return.sock',
+    await writeFile(file,JSON.stringify({enabled:true,directory,scope,expectedDiscordOwnerId,socketPath:directory+'/return.sock',
       operatorPath:directory+'/op.sock',expectedOwner:{salt,pin:pairingOwnerPin(scope,salt,owner)}}),{mode:0o600});
     await db.user.createMany({data:[owner,other].map(id=>({id,name:'Fixture',email:id+'@example.invalid'}))});
     global.fetch=async (url,opts)=>{
@@ -54,7 +55,7 @@ async function run(){
       assert.equal(url,'https://discord.com/api/v10/oauth2/@me');
       assert.equal(opts.headers.Authorization,'Bearer fixture');
       return Response.json({scopes:['identify'],application:{id:identity==='wrong-app'?'wrong':scope.applicationId},
-        user:{id:identity==='wrong-user'?'wrong':scope.senderId}});
+        user:{id:identity==='wrong-user'?'wrong':identity==='request-sender'?scope.senderId:expectedDiscordOwnerId}});
     };
     class Fixture {}
     Module({controllers:[WorkroomOwnerPairingController],providers:[JwtStrategy,{provide:ConfigService,useValue:config},
@@ -79,7 +80,7 @@ async function run(){
     assert.equal(Date.parse(view.expiresAt),intent.expiresAt);
     const staged=async()=> (await db.$queryRaw`SELECT count(*)::int AS n FROM "WorkroomPrivateOwnerComparison" WHERE issuer=${scope.issuer}`)[0].n;
     browser=await chromium.launch({args:['--no-proxy-server','--host-resolver-rules=MAP * ~NOTFOUND'],executablePath:process.env.CHROMIUM_PATH||'/usr/bin/chromium'});
-    for(const mode of ['signed-out','different-session','wrong-app','wrong-user']){
+    for(const mode of ['signed-out','different-session','wrong-app','wrong-user','request-sender']){
       identity=mode;
       const tabKey=randomBytes(32).toString('base64url');
       assert.equal((await post('settings',{action:'start',transactionId})).status,404);

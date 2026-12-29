@@ -20,6 +20,7 @@ test.skipIf(!url)('one owner, one original window and one staged link across Set
   let witness: ReturnType<NonNullable<Options['settings']>['consume']>;
   const options: Options = { db, readPolicy: () => scope, stageVerifiedOwner, verifyDiscordReceipt: async () => true };
   const host = createWorkroomOwnerPairingHost({ ...options, settings: {
+    expectedDiscordOwnerId: scope.senderId,
     isExpectedOwner: browser => browser.ownerRef === ownerRef,
     consume: () => { const current = witness; witness = undefined; return current; },
   } });

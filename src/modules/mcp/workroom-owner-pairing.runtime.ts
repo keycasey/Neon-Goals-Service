@@ -74,7 +74,9 @@ export class WorkroomOwnerPairingRuntime implements OnModuleInit, OnModuleDestro
       },
     });
     const isExpectedOwner = (proof:BrowserProof) => !!stillExact() && matchesPairingOwner(serving,proof.ownerRef);
-    const settings = createSettingsOAuth(scope,isExpectedOwner);
+    const settings = serving.expectedDiscordOwnerId ? createSettingsOAuth({
+      applicationId:scope.applicationId, expectedDiscordOwnerId:serving.expectedDiscordOwnerId,
+    },isExpectedOwner) : undefined;
     const pairing = createWorkroomOwnerPairingHost({
       db:this.db, readPolicy:stillExact, stageVerifiedOwner:custody.stageVerifiedOwner,
       isExpectedOwner, settings,
@@ -124,7 +126,7 @@ export class WorkroomOwnerPairingRuntime implements OnModuleInit, OnModuleDestro
 
   async startSettings(id:string, proof:BrowserProof) {
     const deadline = await this.#core?.settingsDeadline(id,proof);
-    return deadline ? this.#settings?.start(id,deadline,proof) : null;
+    return deadline && this.#settings ? this.#settings.start(id,deadline,proof) : null;
   }
 
   async exchangeSettings(state:string, code:string, proof:BrowserProof) {

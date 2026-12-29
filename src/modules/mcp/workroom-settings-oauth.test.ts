@@ -2,11 +2,11 @@ import { expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { createSettingsOAuth } from './workroom-settings-oauth';
 
-const scope = {applicationId:'111111111111111111', senderId:'222222222222222222'};
+const scope = {applicationId:'111111111111111111', expectedDiscordOwnerId:'222222222222222222'};
 const proof = {ownerRef:'owner',sessionBinding:'a'.repeat(64),assertCurrent(){}};
 const other = {...proof,sessionBinding:'b'.repeat(64)};
 const id = 'request';
-function fixture(app=scope.applicationId,user=scope.senderId) {
+function fixture(app=scope.applicationId,user=scope.expectedDiscordOwnerId) {
   const requests: string[] = [];
   let challenge = '';
   const oauth = createSettingsOAuth(scope,p=>p.ownerRef===proof.ownerRef,async (url,options)=>{
@@ -40,7 +40,7 @@ test('PKCE is session-bound, single-use and needs a separate confirmation',async
   expect(oauth.consume(id,proof)).toBeUndefined();
   expect(oauth.consume(id,{...other,confirmation})).toBeUndefined();
   expect(oauth.consume('different',{...proof,confirmation})).toBeUndefined();
-  expect(oauth.consume(id,{...proof,confirmation})?.discordUserId).toBe(scope.senderId);
+  expect(oauth.consume(id,{...proof,confirmation})?.discordUserId).toBe(scope.expectedDiscordOwnerId);
   expect(oauth.consume(id,{...proof,confirmation})).toBeUndefined();
 });
 test('Discord application and user must both match; superseded exchanges fail closed',async()=>{
