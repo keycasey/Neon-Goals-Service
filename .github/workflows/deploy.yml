@@ -5,6 +5,10 @@ on:
     branches:
       - main
 
+concurrency:
+  group: neon-service-production
+  cancel-in-progress: false
+
 jobs:
   deploy-service:
     runs-on: self-hosted
@@ -21,6 +25,11 @@ jobs:
         run: |
           export PATH=/home/ec2-user/.bun/bin:$PATH
           cd /var/www/Neon-Goals-Service
+          # The private maintenance operator takes the same host lock.
+          mkdir -p /home/ec2-user/.neon-goals
+          (umask 077; touch /home/ec2-user/.neon-goals/deploy.lock)
+          exec 8>>/home/ec2-user/.neon-goals/deploy.lock
+          flock -w 300 8 || exit 1
           # Reset any local changes to ensure clean state from CI only
           git reset --hard HEAD
           git clean -fd
@@ -142,7 +151,7 @@ jobs:
             echo "::error title=Service shutdown failure::Port 3001 is still occupied after stopping the previous release"
             exit 1
           fi
-          RUNNER_TRACKING_ID="" nohup bash scripts/run-service-supervisor.sh >/tmp/neon-goals-supervisor.log 2>&1 &
+          RUNNER_TRACKING_ID="" nohup bash scripts/run-service-supervisor.sh 8>&- >/tmp/neon-goals-supervisor.log 2>&1 &
           if command -v crontab >/dev/null; then
             {
               crontab -l 2>/dev/null | grep -v 'run-service-supervisor.sh' || true

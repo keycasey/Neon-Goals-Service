@@ -37,7 +37,14 @@ async function bootstrap() {
   if (port===3001 && process.env.WORKROOM_PAIRING_PROCESS_ROLE==='serving' && pairingFile && existsSync(pairingFile)) {
     app.enableShutdownHooks(['SIGINT','SIGTERM']);
   }
-  await app.listen(port, process.env.HOST || undefined);
+  try {
+    await app.listen(port, process.env.HOST || undefined);
+  } catch (error) {
+    // Module initialization can bind private sockets before HTTP acquires the port.
+    // Close listeners through their owners, never by unlinking paths on restart.
+    await app.close();
+    throw error;
+  }
   console.log(`🚀 Neon Goals API running on http://localhost:${port}`);
 }
 bootstrap();

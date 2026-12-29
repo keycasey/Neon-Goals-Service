@@ -98,7 +98,7 @@ export class WorkroomAgentReadsController {
     const current = () => this.db.workroomAgentGrant.findFirst({
       where: { issuer, subject, discordConversationId: conversationId, canReadTasks: true,
         revokedAt: null, expiresAt: { gt: new Date() }, project: { owner: { isDemo: false } } },
-      select: { id: true, projectId: true, canCreateTasks: true, ownerReadMemberId: true,
+      select: { id: true, projectId: true, canCreateTasks: true, ownerCreationVersion: true, ownerReadMemberId: true,
         ownerReadConversationId: true, ownerReadEnrollmentVersion: true, project: { select: { ownerId: true } } },
     });
     try {
@@ -138,7 +138,9 @@ export class WorkroomAgentReadsController {
       const [fresh, after] = await Promise.all([current(), members()]);
       if (!result || !pin || pin.validUntil.getTime() <= Date.now() || exp * 1000 <= Date.now() ||
           fresh?.id !== grant.id || fresh.projectId !== grant.projectId || fresh.project.ownerId !== ownerId ||
-          (allowed && !canFile(fresh)) || after.length !== 1 || after[0].id !== member.id || after[0].enrollmentVersion !== member.enrollmentVersion)
+          (allowed && !canFile(fresh)) ||
+          (allowed && (read.op === 'discover' || read.op === 'epic') && fresh.ownerCreationVersion !== grant.ownerCreationVersion) ||
+          after.length !== 1 || after[0].id !== member.id || after[0].enrollmentVersion !== member.enrollmentVersion)
         throw new NotFoundException();
       return result;
     } catch { throw new NotFoundException(); }

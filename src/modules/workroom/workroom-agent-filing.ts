@@ -24,7 +24,7 @@ export async function fileItem(db: PrismaClient, lookup: CandidateLookup, actor:
     where: { id: grantId, projectId, issuer, subject, discordConversationId: conversationId,
       ownerReadConversationId: conversationId, canCreateTasks: true, canReadTasks: true,
       revokedAt: null, expiresAt: { gt: new Date() }, project: { owner: { isDemo: false } } },
-    select: { ownerReadMemberId: true, ownerReadEnrollmentVersion: true, project: { select: { ownerId: true } } },
+    select: { ownerCreationVersion: true, ownerReadMemberId: true, ownerReadEnrollmentVersion: true, project: { select: { ownerId: true } } },
   });
   const { ownerId } = grant.project;
   const members = await db.goalMcpMember.findMany({
@@ -53,6 +53,7 @@ export async function fileItem(db: PrismaClient, lookup: CandidateLookup, actor:
         AND p.id=${projectId} AND u.id=${ownerId} AND g.id=${grantId}
         AND g."discordConversationId"=${conversationId} AND g."ownerReadConversationId"=${conversationId}
         AND g."canReadTasks" AND g."canCreateTasks" AND g."revokedAt" IS NULL
+      AND g."ownerCreationVersion" IS NOT DISTINCT FROM ${grant.ownerCreationVersion}::uuid
       FOR SHARE OF m,t,p,u,g,e`;
     const valid = () => current && Date.now() < Math.min(exp * 1000, pin.validUntil.getTime(), current.expiresAt.getTime());
     if (!valid()) throw new NotFoundException();
