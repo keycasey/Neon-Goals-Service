@@ -81,14 +81,19 @@ async function run(){
     browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||'/usr/bin/chromium'});
     for(const mode of ['signed-out','different-session','wrong-app','wrong-user','normal']){
       identity=mode;
-      const start=await post('settings',{action:'start',transactionId});
+      const tabKey=randomBytes(32).toString('base64url');
+      assert.equal((await post('settings',{action:'start',transactionId})).status,404);
+      const start=await post('settings',{action:'start',tabKey,transactionId});
       assert.equal(start.status,201);
       const params=new URL((await start.json()).url).searchParams;
       challenge=params.get('code_challenge');
       const state=params.get('state');
       const before=exchanges, statuses=[];
+      assert.equal((await post('settings',{action:'exchange',code:'fixture',state,tabKey:randomBytes(32).toString('base64url')})).status,404);
+      assert.equal(exchanges,before);
       const page=await browser.newPage({serviceWorkers:'block',viewport:{width:375,height:812}});
       page.setDefaultTimeout(6000);
+      await page.addInitScript(key=>sessionStorage.setItem('workroom.oauth.tab',key),tabKey);
       await page.addInitScript(t=>{if(t)localStorage.setItem('auth_token',t)},mode==='signed-out'?null:mode==='different-session'?changed:original);
       await page.route('**/*',async route=>{
         const req=route.request(), u=new URL(req.url());
@@ -105,7 +110,7 @@ async function run(){
         const button=page.getByRole('button',{name:'Confirm pairing'});
         await button.waitFor();
         assert.equal(await staged(),0);
-        assert.equal((await post('settings',{action:'exchange',code:'fixture',state})).status,404);
+        assert.equal((await post('settings',{action:'exchange',code:'fixture',state,tabKey})).status,404);
         await button.click();
         await page.getByText(/Owner paired/).waitFor();
         assert.deepEqual(statuses,[201,201]);

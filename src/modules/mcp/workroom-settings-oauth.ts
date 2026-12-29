@@ -15,7 +15,7 @@ export function createSettingsOAuth(
   isExpectedOwner:(proof:BrowserProof)=>boolean,
   send:Transport = fetch,
 ) {
-  let pending: (Request & { state:string; verifier:string }) | undefined;
+  let pending: (Request & { state:string; tabKey?:string; verifier:string }) | undefined;
   let verified: (SettingsWitness & { confirmation:string }) | undefined;
   let generation = 0;
   function matches(request:Request, proof:BrowserProof) {
@@ -31,7 +31,7 @@ export function createSettingsOAuth(
       generation++;
       verified = undefined;
       const state = nonce(), verifier = nonce();
-      pending = { ...request, state, verifier };
+      pending = { ...request, state, tabKey:proof.tabKey, verifier };
       const params = new URLSearchParams({
         client_id:scope.applicationId, redirect_uri:redirect, response_type:'code', scope:'identify',
         state, code_challenge_method:'S256', code_challenge:createHash('sha256').update(verifier).digest('base64url'),
@@ -40,7 +40,7 @@ export function createSettingsOAuth(
     },
     async exchange(state:string, code:string, proof:BrowserProof) {
       const request = pending;
-      if (!request || request.state !== state || !matches(request,proof)) return null;
+      if (!request || request.state !== state || request.tabKey !== proof.tabKey || !matches(request,proof)) return null;
       pending = undefined;
       const attempt = generation;
       try {

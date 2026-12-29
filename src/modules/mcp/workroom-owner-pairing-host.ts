@@ -12,7 +12,7 @@ export const workroomPairingScopeSchema = z.strictObject({
   senderId: snowflake, applicationId: snowflake, accountId: id,
 });
 type Scope = Readonly<z.output<typeof workroomPairingScopeSchema>>;
-export type BrowserProof = Readonly<{ confirmation?: string; ownerRef: string; sessionBinding: string; assertCurrent: () => void }>;
+export type BrowserProof = Readonly<{ tabKey?: string; confirmation?: string; ownerRef: string; sessionBinding: string; assertCurrent: () => void }>;
 // Internal verifier output only. Never deserialize this from a request or relay.
 export type SettingsWitness = Readonly<{
   ownerRef: string; sessionBinding: string; discordUserId: string; applicationId: string;
