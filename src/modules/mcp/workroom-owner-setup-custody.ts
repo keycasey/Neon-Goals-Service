@@ -27,7 +27,7 @@ export async function openWorkroomSetupCustody(
       || config.get('WORKROOM_OWNER_PAIRING_ENABLED') === 'true'
       || config.get('WORKROOM_PAIRING_CUSTODY_DIR') !== directory
       || ['WORKROOM_GRANT_ADMIN_ENABLED','WORKROOM_PROJECTS_ENABLED','WORKROOM_AGENT_READS_ENABLED',
-        'WORKROOM_AGENT_WRITES_ENABLED','WORKROOM_CLAIM_GRANT_ENABLED'].some(key=>config.get(key)==='true')
+        'WORKROOM_AGENT_WRITES_ENABLED','WORKROOM_AGENT_CREATION_ENABLED','WORKROOM_CLAIM_GRANT_ENABLED'].some(key=>config.get(key)==='true')
       || !current || Object.keys(comparison).some(key=>current[key as keyof Comparison]!==comparison[key as keyof Comparison])) {
       throw failure();
     }

@@ -10,6 +10,8 @@ import { TEAM_CANDIDATES } from '../mcp/team-access.controller';
 import type { CandidateLookup } from '../mcp/team-enrollment-preview';
 import { createWorkroomMcpReadPort } from './workroom-agent-mcp-read-port';
 
+import { fileItem, filing, filingDigest } from './workroom-agent-filing';
+
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,160}$/);
 const audience = 'neon-workroom-agent-read';
 const assertion = z.strictObject({
@@ -17,20 +19,39 @@ const assertion = z.strictObject({
   iat: z.number().int().positive(), exp: z.number().int().positive(),
   read: z.discriminatedUnion('op', [
     z.strictObject({ op: z.literal('discover') }),
+    z.strictObject({ op: z.literal('epic'), projectId: id, grantId: id, key: z.string().trim().min(1).max(100) }),
     z.strictObject({ op: z.literal('list'), projectId: id, grantId: id, limit: z.number().int().min(1).max(50) }),
     z.strictObject({ op: z.literal('get'), projectId: id, grantId: id, taskId: id }),
   ]),
 });
 
-function authenticate(request: Request, config: ConfigService) {
+const writeAssertion = assertion.omit({ read: true }).extend({
+  aud: z.literal('neon-workroom-agent-write'),
+  write: z.strictObject({ op: z.literal('create'), projectId: id, grantId: id,
+    bodySha256: z.string().regex(/^[0-9a-f]{64}$/) }),
+});
+
+function verificationKey(config: ConfigService, write: boolean) {
+  const readPem = config.get<string>('WORKROOM_AGENT_READ_VERIFY_KEY')?.trim();
+  const writePem = config.get<string>('WORKROOM_AGENT_VERIFY_KEY')?.trim();
+  const createPem = config.get<string>('WORKROOM_AGENT_CREATE_VERIFY_KEY')?.trim();
+  const pem = write ? createPem : readPem;
+  if (!pem?.startsWith('-----BEGIN PUBLIC KEY-----')) throw new NotFoundException();
+  const key = createPublicKey(pem);
+  if (key.asymmetricKeyType !== 'rsa' || (key.asymmetricKeyDetails?.modulusLength ?? 0) < 2048 ||
+      [writePem, write ? readPem : createPem].some(other => other && key.equals(createPublicKey(other)))) throw new NotFoundException();
+  return pem;
+}
+
+function authenticate(request: Request, config: ConfigService): z.infer<typeof assertion>;
+function authenticate(request: Request, config: ConfigService, write: true): z.infer<typeof writeAssertion>;
+function authenticate(request: Request, config: ConfigService, write = false) {
   const issuer = config.get<string>('WORKROOM_AGENT_ISSUER');
-  const pem = config.get<string>('WORKROOM_AGENT_READ_VERIFY_KEY')?.trim();
-  if (!issuer || !/^\S{1,256}$/.test(issuer) || !pem?.startsWith('-----BEGIN PUBLIC KEY-----') ||
-      pem === config.get<string>('WORKROOM_AGENT_VERIFY_KEY')?.trim()) throw new NotFoundException();
+  if (!issuer || !/^\S{1,256}$/.test(issuer)) throw new NotFoundException();
+  let pem: string;
   try {
-    const key = createPublicKey(pem);
-    if (key.asymmetricKeyType !== 'rsa' || (key.asymmetricKeyDetails?.modulusLength ?? 0) < 2048)
-      throw new Error();
+    pem = verificationKey(config, write);
+    if (write) verificationKey(config, false);
   } catch { throw new NotFoundException(); }
   const headers = request.rawHeaders.filter((v, i) => i % 2 === 0 && v.toLowerCase() === 'authorization');
   const auth = request.headers.authorization;
@@ -38,8 +59,8 @@ function authenticate(request: Request, config: ConfigService) {
     throw new UnauthorizedException();
   try {
     const now = Math.floor(Date.now() / 1000);
-    const claims = assertion.parse(new JwtService({ publicKey: pem }).verify(auth.slice(7), {
-      algorithms: ['RS256'], issuer, audience, clockTimestamp: now,
+    const claims = (write ? writeAssertion : assertion).parse(new JwtService({ publicKey: pem }).verify(auth.slice(7), {
+      algorithms: ['RS256'], issuer, audience: write ? 'neon-workroom-agent-write' : audience, clockTimestamp: now,
     }));
     if (claims.iat > now + 2 || claims.exp <= claims.iat || claims.exp - claims.iat > 15) throw new Error();
     return claims;
@@ -51,6 +72,22 @@ export class WorkroomAgentReadsController {
   constructor(private readonly config: ConfigService, private readonly db: PrismaService,
     @Inject(TEAM_CANDIDATES) private readonly lookup: CandidateLookup) {}
 
+  @Post('create')
+  @HttpCode(200)
+  @Header('Cache-Control', 'private, no-store')
+  async create(@Req() request: Request) {
+    if (this.config.get('WORKROOM_PROJECTS_ENABLED') !== 'true' ||
+        this.config.get('WORKROOM_AGENT_READS_ENABLED') !== 'true' ||
+        this.config.get('WORKROOM_AGENT_CREATION_ENABLED') !== 'true') throw new NotFoundException();
+    const { iss: issuer, sub: subject, conversationId, exp, write } = authenticate(request, this.config, true);
+    const body = filing.safeParse(request.body);
+    if (!body.success || filingDigest(body.data) !== write.bodySha256) throw new UnauthorizedException();
+    try {
+      return await fileItem(this.db, this.lookup, { issuer, subject, conversationId, exp,
+        projectId: write.projectId, grantId: write.grantId }, body.data);
+    } catch { throw new NotFoundException(); }
+  }
+
   @Post('read')
   @HttpCode(200)
   @Header('Cache-Control', 'private, no-store')
@@ -61,7 +98,8 @@ export class WorkroomAgentReadsController {
     const current = () => this.db.workroomAgentGrant.findFirst({
       where: { issuer, subject, discordConversationId: conversationId, canReadTasks: true,
         revokedAt: null, expiresAt: { gt: new Date() }, project: { owner: { isDemo: false } } },
-      select: { id: true, projectId: true, project: { select: { ownerId: true } } },
+      select: { id: true, projectId: true, canCreateTasks: true, ownerReadMemberId: true,
+        ownerReadConversationId: true, ownerReadEnrollmentVersion: true, project: { select: { ownerId: true } } },
     });
     try {
       const grant = await current();
@@ -77,7 +115,20 @@ export class WorkroomAgentReadsController {
       const member = before[0];
       const binding = { issuer, subject, projectId: grant.projectId, discordConversationId: conversationId };
       const port = createWorkroomMcpReadPort(this.db);
-      const result = read.op === 'discover' ? { projectId: grant.projectId, grantId: grant.id }
+      const canFile = (g: typeof grant) => {
+        if (!g.canCreateTasks || g.ownerReadMemberId !== member.id || g.ownerReadConversationId !== conversationId ||
+            g.ownerReadEnrollmentVersion !== member.enrollmentVersion ||
+            this.config.get('WORKROOM_AGENT_CREATION_ENABLED') !== 'true') return false;
+        try { return !!verificationKey(this.config, true); } catch { return false; }
+      };
+      const allowed = canFile(grant);
+      if (read.op === 'epic' && !allowed) throw new NotFoundException();
+      const result = read.op === 'discover' ? { projectId: grant.projectId, grantId: grant.id,
+          ...(allowed ? { canCreateTasks: true } : {}) }
+        : read.op === 'epic' ? { epic: await this.db.workroomEpic.findUniqueOrThrow({
+            where: { projectId_key: { projectId: grant.projectId, key: read.key } },
+            select: { id: true, projectId: true, key: true, title: true },
+          }) }
         : read.op === 'list' ? await port.list(binding, { limit: read.limit })
         : await port.get(binding, { taskId: read.taskId });
       // Nothing leaves the Service until both authorities have been rechecked.
@@ -87,7 +138,7 @@ export class WorkroomAgentReadsController {
       const [fresh, after] = await Promise.all([current(), members()]);
       if (!result || !pin || pin.validUntil.getTime() <= Date.now() || exp * 1000 <= Date.now() ||
           fresh?.id !== grant.id || fresh.projectId !== grant.projectId || fresh.project.ownerId !== ownerId ||
-          after.length !== 1 || after[0].id !== member.id || after[0].enrollmentVersion !== member.enrollmentVersion)
+          (allowed && !canFile(fresh)) || after.length !== 1 || after[0].id !== member.id || after[0].enrollmentVersion !== member.enrollmentVersion)
         throw new NotFoundException();
       return result;
     } catch { throw new NotFoundException(); }

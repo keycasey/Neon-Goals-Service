@@ -29,7 +29,7 @@ export class WorkroomOwnerPairingRuntime implements OnModuleInit, OnModuleDestro
       || value(c,'WORKROOM_OWNER_PAIRING_ENABLED') === 'false'
       || value(c,'WORKROOM_PILOT_OWNER_ID') !== undefined
       || ['WORKROOM_GRANT_ADMIN_ENABLED','WORKROOM_PROJECTS_ENABLED','WORKROOM_AGENT_READS_ENABLED',
-        'WORKROOM_AGENT_WRITES_ENABLED','WORKROOM_CLAIM_GRANT_ENABLED','WORKROOM_OWNER_PILOT_SETUP_ENABLED']
+        'WORKROOM_AGENT_WRITES_ENABLED','WORKROOM_AGENT_CREATION_ENABLED','WORKROOM_CLAIM_GRANT_ENABLED','WORKROOM_OWNER_PILOT_SETUP_ENABLED']
         .some(key => value(c,key) === 'true')) return undefined;
     const scoped=this.#serving.scope;
     const {guildId,conversationId,parentId}=scoped;
