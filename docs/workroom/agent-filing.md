@@ -24,3 +24,16 @@ The digest covers the UTF-8 JSON array [epicId, requestId, trimmed title,
 trimmed acceptance, points or null]. Only the strict filing fields belong in
 the body. HTTP 200 private, no-store returns {item}. Creation does not assign,
 dispatch, claim an OMB lease or publish an issue.
+
+Owner JWT: GET /api/team-access/projects returns creationMemberId on eligible
+read links, or canCreateTasks:true on approved links. POST under that path:
+- creation/review {projectId,memberId,grantId} for an existing read link.
+- creation/confirm {reviewId,action:"allow_project_creation"} after showing
+  project, conversation, operations and expiry. Review is single-use on the
+  same process for at most two minutes. Approval ends with the read grant.
+- creation/revoke {projectId,grantId,action:"revoke_project_creation"} also
+  cancels outstanding reviews across processes without removing reads.
+
+Projects and grant administration must be enabled. The creation flag gates
+review and confirmation but not revocation. Disabling the flag does not clear
+consent; revoke before re-enabling if access must not resume.

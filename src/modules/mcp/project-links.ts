@@ -7,7 +7,7 @@ import type {CandidateLookup} from './team-enrollment-preview';
 const id=z.string().regex(/^[A-Za-z0-9_-]{1,160}$/);
 const selection=z.strictObject({projectId:id,memberId:id});
 const approval=z.strictObject({reviewId:z.string().uuid(),action:z.literal('allow_project_reads')});
-const claimSelection=selection.extend({grantId:id}).strict();
+const grantSelection=selection.extend({grantId:id}).strict();
 const claimApproval=z.strictObject({reviewId:z.string().uuid(),action:z.literal('allow_project_claim')});
 const claimRevoke=z.strictObject({grantId:id,projectId:id,action:z.literal('revoke_project_claim')});
 const unlink=z.strictObject({grantId:id,projectId:id,action:z.literal('revoke_and_unlink')});
@@ -35,6 +35,16 @@ export function ownerLinks(db:PrismaClient,lookup:CandidateLookup,issuer:string,
     FROM "WorkroomAgentGrant" WHERE issuer=${issuer}
     AND (("projectId"=${r.projectId} AND subject=${r.subject}) OR "ownerReadConversationId"=${r.conversationId})`;
   return history;
+ }
+ const creationPending=new Map<string,ReviewIdentity & {
+  grantId:string;version:string|null;expiresAt:Date;deadline:number;
+ }>();
+ function creationScope(r:ReviewIdentity,grantId:string){
+  return {id:grantId,projectId:r.projectId,issuer,subject:r.subject,
+   discordConversationId:r.conversationId,ownerReadConversationId:r.conversationId,
+   ownerReadMemberId:r.memberId,ownerReadEnrollmentVersion:r.enrollmentVersion,
+   canReadTasks:true,canCreateTasks:false,revokedAt:null,
+   project:{ownerId:r.ownerId,title:r.title,owner:{isDemo:false}}};
  }
  const claimPending=new Map<string,Awaited<ReturnType<typeof resolve>> & {
   grantId:string;version:string|null;expires:number;deadline:number;
@@ -91,8 +101,54 @@ export function ownerLinks(db:PrismaClient,lookup:CandidateLookup,issuer:string,
     return {grantId:rows[0].id};
    },{isolationLevel:"ReadCommitted"});
   },
+  async reviewCreation(ownerId:string,body:unknown){
+   const {grantId,...selection}=grantSelection.parse(body);
+   const r=await resolve(ownerId,selection);
+   const g=await db.workroomAgentGrant.findFirstOrThrow({
+    where:{...creationScope(r,grantId),expiresAt:{gt:new Date()}},
+    select:{ownerCreationVersion:true,expiresAt:true}
+   });
+   const now=Date.now();
+   for(const [key,p] of creationPending)if(p.deadline<=now)creationPending.delete(key);
+   if(creationPending.size>=512)return stale();
+   const reviewId=randomUUID(), deadline=Math.min(now+120000,r.until,g.expiresAt.getTime());
+   creationPending.set(reviewId,{...r,grantId,version:g.ownerCreationVersion,expiresAt:g.expiresAt,deadline});
+   return {reviewId,grantId,projectId:r.projectId,title:r.title,conversationId:r.conversationId,
+    expiresAt:g.expiresAt,operations:['epic','create']};
+  },
+  async confirmCreation(ownerId:string,body:unknown){
+   const {reviewId}=approval.extend({action:z.literal('allow_project_creation')}).parse(body);
+   const p=creationPending.get(reviewId);
+   if(!p||p.ownerId!==ownerId)return stale();
+   creationPending.delete(reviewId);
+   if(p.deadline<=Date.now())return stale();
+   const r=await resolve(ownerId,{projectId:p.projectId,memberId:p.memberId});
+   if(r.teamId!==p.teamId||r.subject!==p.subject||r.enrollmentVersion!==p.enrollmentVersion||
+     r.title!==p.title||r.conversationId!==p.conversationId)return stale();
+   return db.$transaction(async tx=>{
+    const locked=await tx.$queryRaw<{id:string}[]>`
+     SELECT id FROM "GoalMcpMember" WHERE id=${p.memberId} AND "teamId"=${p.teamId}
+     AND issuer=${issuer} AND subject=${p.subject}
+     AND "enrollmentVersion"=${p.enrollmentVersion} AND "revokedAt" IS NULL FOR SHARE`;
+    if(locked.length!==1)return stale();
+    const result=await tx.workroomAgentGrant.updateMany({
+     where:{...creationScope(p,p.grantId),ownerCreationVersion:p.version,expiresAt:p.expiresAt},
+     data:{canCreateTasks:true,ownerCreationVersion:randomUUID()}
+    });
+    if(result.count!==1||Date.now()>=Math.min(p.deadline,r.until))return stale();
+    return {grantId:p.grantId,expiresAt:p.expiresAt};
+   });
+  },
+  async revokeCreation(ownerId:string,body:unknown){
+   const {grantId,projectId}=claimRevoke.extend({action:z.literal('revoke_project_creation')}).parse(body);
+   const result=await db.workroomAgentGrant.updateMany({
+    where:{id:grantId,projectId,issuer,project:{ownerId,owner:{isDemo:false}},ownerReadMemberId:{not:null}},
+    data:{canCreateTasks:false,ownerCreationVersion:randomUUID()}
+   });
+   if(result.count!==1)return stale();
+  },
   async reviewClaim(ownerId:string,body:unknown){
-   const {grantId,...input}=claimSelection.parse(body);
+   const {grantId,...input}=grantSelection.parse(body);
    const r=await resolve(ownerId,input);
    if(claimThread()!==r.conversationId)return stale();
    const [g]=await db.$queryRaw<{expiresAt:Date;ownerClaimVersion:string|null;ownerClaimExpiresAt:Date|null}[]>`

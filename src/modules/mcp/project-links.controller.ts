@@ -35,7 +35,7 @@ export class ProjectLinksController {
     const projects=await this.db.workroomProject.findMany({where:{ownerId},orderBy:{id:'asc'},select:{
       id:true,title:true,agentGrants:{where:{issuer:this.issuer,discordConversationId:{not:null},canReadTasks:true,
         canUpdateTasks:false,canClaimTasks:false,canAssignTasks:false,canBeAssignedTasks:false},
-        select:{id:true,discordConversationId:true,expiresAt:true,revokedAt:true}}
+        select:{id:true,discordConversationId:true,expiresAt:true,revokedAt:true,canCreateTasks:true,ownerReadMemberId:true}}
     }});
     const agents:{memberId:string;conversationId:string}[]=[];
     if(this.lookup) for(const team of await this.db.goalMcpTeam.findMany({where:{ownerId},select:{id:true}})){
@@ -56,7 +56,11 @@ export class ProjectLinksController {
     return {agents,projects:projects.map(p=>({...p,agentGrants:p.agentGrants.map(g=>{
       const claimExpiresAt=expiries.get(g.id);
       const canReviewClaim=!!member&&g.discordConversationId===thread&&!g.revokedAt&&g.expiresAt.getTime()>Date.now();
-      return {...g,...(claimExpiresAt ? {claimExpiresAt} : {}),...(canReviewClaim ? {claimMemberId:member.memberId} : {})};
+      const {ownerReadMemberId,canCreateTasks,...grant}=g;
+      const creationMemberId=this.config.get('WORKROOM_AGENT_CREATION_ENABLED')==='true' &&
+        !g.revokedAt && g.expiresAt.getTime()>Date.now() &&
+        agents.find(a=>a.memberId===ownerReadMemberId && a.conversationId===g.discordConversationId)?.memberId;
+      return {...grant,...(canCreateTasks ? {canCreateTasks:true} : creationMemberId ? {creationMemberId} : {}),...(claimExpiresAt ? {claimExpiresAt} : {}),...(canReviewClaim ? {claimMemberId:member.memberId} : {})};
     })}))};
   }
   @Post('review')
@@ -93,6 +97,29 @@ export class ProjectLinksController {
     await this.check(ownerId);
     try {return (await this.links.revokeClaim(ownerId,body)) ?? {ok:true};}
     catch {throw new ConflictException('Project claim access changed or is unavailable. Refresh before continuing.');}
+  }
+  @Post('creation/review')
+  @Header('Cache-Control','private, no-store')
+  async reviewCreation(@CurrentUser('userId') ownerId:string,@Body() body:unknown){
+    await this.check(ownerId);
+    if(this.config.get('WORKROOM_AGENT_CREATION_ENABLED')!=='true')throw new NotFoundException();
+    try {return (await this.links.reviewCreation(ownerId,body)) ?? {ok:true};}
+    catch {throw new ConflictException('Project creation access changed or is unavailable. Refresh before continuing.');}
+  }
+  @Post('creation/confirm')
+  @Header('Cache-Control','private, no-store')
+  async confirmCreation(@CurrentUser('userId') ownerId:string,@Body() body:unknown){
+    await this.check(ownerId);
+    if(this.config.get('WORKROOM_AGENT_CREATION_ENABLED')!=='true')throw new NotFoundException();
+    try {return (await this.links.confirmCreation(ownerId,body)) ?? {ok:true};}
+    catch {throw new ConflictException('Project creation access changed or is unavailable. Refresh before continuing.');}
+  }
+  @Post('creation/revoke')
+  @Header('Cache-Control','private, no-store')
+  async revokeCreation(@CurrentUser('userId') ownerId:string,@Body() body:unknown){
+    await this.check(ownerId);
+    try {return (await this.links.revokeCreation(ownerId,body)) ?? {ok:true};}
+    catch {throw new ConflictException('Project creation access changed or is unavailable. Refresh before continuing.');}
   }
   @Post('revoke')
   @Header('Cache-Control','private, no-store')
