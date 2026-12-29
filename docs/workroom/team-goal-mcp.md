@@ -237,3 +237,24 @@ is not evidence of revocation. Keep the limit unchanged for this verification;
 space sessions across windows and require HTTP 401 and a successful peer call.
 
 For OMB-backed task leases, see [claim authorization and recovery](omb-claim-recovery.md).
+
+### Removing a member with owner-approved Workroom reads
+
+New project read approvals record the exact member ID and enrollment version.
+Approval holds a shared lock on the membership until commit. Membership removal
+updates that row first, then revokes its owner-scoped project links in the same
+READ COMMITTED transaction. This leaves assignment history intact and releases
+the Discord route. Rejoining requires fresh read approval. Claim review and
+confirmation require the same membership snapshot as the approved read.
+
+Before enabling reads or rolling back, stop new approvals and check for active
+owner read links without a membership snapshot. Do not infer membership from
+issuer and subject, even within one owner: multiple teams can share that pair.
+Use the existing owner unlink flow and fresh review for any such links before
+activation. Do not mix old and new approval writers. The additive migration
+does not revoke or reattribute historical grants. Separate project-only grants
+are not team memberships. Revocation does not terminate an existing OMB lease.
+
+Test with a disposable migrated PostgreSQL database and the repository Bun
+version: project-member-removal.postgres.test.ts covers sibling isolation,
+rejoining, stale claim approval and concurrent approval/removal.

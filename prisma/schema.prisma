@@ -1075,6 +1075,9 @@ model WorkroomAgentGrant {
   canReadTasks   Boolean         @default(false)
   discordConversationId String?
   ownerReadConversationId String?
+  // Membership snapshot, retained with grant history after unlink.
+  ownerReadMemberId String?
+  ownerReadEnrollmentVersion Int?
   canClaimTasks  Boolean         @default(false)
   ownerClaimExpiresAt DateTime?
   ownerClaimVersion String? @db.Uuid
@@ -1088,6 +1091,7 @@ model WorkroomAgentGrant {
   assignedTasks WorkroomTask[]
 
   // The active and legacy principal uniqueness rules use partial SQL indexes.
+  @@index([ownerReadMemberId])
   @@index([issuer, ownerReadConversationId], map: "WorkroomAgentGrant_owner_read_history_idx")
   @@unique([issuer, discordConversationId])
   @@unique([projectId, id])

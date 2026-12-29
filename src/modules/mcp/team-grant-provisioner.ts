@@ -135,13 +135,25 @@ export function createTeamGrantProvisioner<Proof>(
       }
       const { ownerId, teamId, issuer, subject } = exactBinding(approval);
       // Revocation must work even when upstream enrollment is gone.
-      const result = await db.goalMcpMember.updateMany({
-        where: {
-          teamId, issuer, subject, team: { ownerId }, revokedAt: null, enrollmentVersion: approval.expectedVersion,
-        },
-        data: { revokedAt: new Date(), enrollmentVersion: { increment: 1 } },
-      });
-      return result.count === 1;
+      const expectedVersion = approval.expectedVersion;
+      return db.$transaction(async tx => {
+        const revokedAt = new Date();
+        const members = await tx.goalMcpMember.updateManyAndReturn({
+          where: { teamId, issuer, subject, team: { ownerId }, revokedAt: null,
+            enrollmentVersion: expectedVersion },
+          data: { revokedAt, enrollmentVersion: { increment: 1 } },
+          select: { id: true },
+        });
+        if (!members.length) return false;
+        // Never infer a team from the principal alone. Keep review history and
+        // assignment references, releasing only the removed membership's route.
+        await tx.workroomAgentGrant.updateMany({
+          where: { ownerReadMemberId: members[0].id, ownerReadEnrollmentVersion: expectedVersion,
+            issuer, subject, project: { ownerId }, revokedAt: null },
+          data: { revokedAt, discordConversationId: null },
+        });
+        return true;
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
     },
 
     async issue(proof: Proof): Promise<GrantReceipt> {
