@@ -1044,6 +1044,12 @@ model WorkroomWorkerLink {
 }
 
 model WorkroomTask {
+  creatorGrantId String?
+  creator WorkroomAgentGrant? @relation("Filing", fields: [projectId, creatorGrantId], references: [projectId, id], onDelete: Restrict, onUpdate: Restrict)
+  filingKey String?
+  filedAt DateTime?
+  @@unique([projectId, filingKey])
+
   assignmentRevision String? @db.Uuid
   points Int?
   epicId      String?
@@ -1075,6 +1081,9 @@ model WorkroomAgentGrant {
   canReadTasks   Boolean         @default(false)
   discordConversationId String?
   ownerReadConversationId String?
+  // Membership snapshot, retained with grant history after unlink.
+  ownerReadMemberId String?
+  ownerReadEnrollmentVersion Int?
   canClaimTasks  Boolean         @default(false)
   ownerClaimExpiresAt DateTime?
   ownerClaimVersion String? @db.Uuid
@@ -1086,8 +1095,12 @@ model WorkroomAgentGrant {
   project        WorkroomProject @relation(fields: [projectId], references: [id], onDelete: Restrict)
 
   assignedTasks WorkroomTask[]
+  filedTasks WorkroomTask[] @relation("Filing")
+  canCreateTasks Boolean @default(false)
+  ownerCreationVersion String? @db.Uuid
 
   // The active and legacy principal uniqueness rules use partial SQL indexes.
+  @@index([ownerReadMemberId])
   @@index([issuer, ownerReadConversationId], map: "WorkroomAgentGrant_owner_read_history_idx")
   @@unique([issuer, discordConversationId])
   @@unique([projectId, id])

@@ -15,7 +15,7 @@ export class WorkroomProjectsController {
     if (!userId || this.config.get('WORKROOM_PROJECTS_ENABLED') !== 'true') {
       throw new NotFoundException();
     }
-    return this.prisma.workroomProject.findMany({
+    const projects = await this.prisma.workroomProject.findMany({
       where: { ownerId: userId, owner: { isDemo: false } },
       select: {
         id: true, title: true, outcome: true, repositoryId: true, sourceUrl: true,
@@ -23,5 +23,15 @@ export class WorkroomProjectsController {
       },
       orderBy: { id: 'asc' },
     });
+    if (!projects.length) return [];
+    const epics = await this.prisma.workroomEpic.findMany({
+      where: { project: { ownerId: userId, owner: { isDemo: false } }, projectId: { in: projects.map(p => p.id) } },
+      select: { id: true, projectId: true, key: true, title: true, summary: true, criteria: true },
+      orderBy: { key: 'asc' },
+    });
+    const canProvisionEpics = this.config.get('WORKROOM_PROVISIONING_ENABLED') === 'true';
+    return projects.map(project => ({
+      ...project, canProvisionEpics, epics: epics.filter(epic => epic.projectId === project.id),
+    }));
   }
 }
