@@ -37,3 +37,17 @@ read links, or canCreateTasks:true on approved links. POST under that path:
 Projects and grant administration must be enabled. The creation flag gates
 review and confirmation but not revocation. Disabling the flag does not clear
 consent; revoke before re-enabling if access must not resume.
+
+### Preparing an Epic on an existing project
+
+The non-demo project owner can POST /api/workroom/projects/:projectId/epics
+with their user JWT when both WORKROOM_PROJECTS_ENABLED and
+WORKROOM_PROVISIONING_ENABLED are true. Example JSON:
+
+    {"key":"TRUST","title":"Trust","summary":"Safety and reliability","criteria":["Verify fixes against the reported failure"]}
+
+Use an uppercase project key. Same key and identical normalized fields return
+the same Epic (200); different contents return 409 without editing it.
+This does not grant access, assign work, or publish to OMB. The board lists
+linked Epics only, so use the exact project key for lookup before filing
+the first item. Do not enable provisioning during pairing.
