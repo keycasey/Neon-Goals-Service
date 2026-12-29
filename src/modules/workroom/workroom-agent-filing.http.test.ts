@@ -77,6 +77,22 @@ test.skipIf(!url)('signed project filing is opt-in, attributed and safe to retry
     expect(one.headers.get('cache-control')).toBe('private, no-store');
     expect(await one.json()).toEqual(await two.json());
     expect((await call('create', { ...body, title: 'Different' })).status).toBe(404);
+    // A new consent must not complete a request admitted under the previous one.
+    beforePin = async () => {
+      for (const canCreateTasks of [false, true]) {
+        await db.workroomAgentGrant.update({ where: { id: grant.id },
+          data: { canCreateTasks, ownerCreationVersion: randomUUID() } });
+      }
+    };
+    const stale = [];
+    for (const op of ['create', 'epic', 'discover']) {
+      stale.push((await call(op, { ...body, requestId: 'old-consent' })).status);
+    }
+    expect(stale).toEqual([404, 404, 404]);
+    beforePin = async () => {};
+    expect((await call('create')).status).toBe(200);
+    expect((await call('epic')).status).toBe(200);
+    expect(await (await call('discover')).json()).toEqual({ ...scope, canCreateTasks: true });
     beforePin = async () => { await db.workroomAgentGrant.update({ where: { id: grant.id }, data: { revokedAt: new Date() } }); };
     expect((await call('create', { ...body, requestId: 'case-2' })).status).toBe(404);
     expect((await call('create')).status).toBe(404);

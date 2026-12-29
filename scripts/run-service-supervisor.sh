@@ -29,7 +29,7 @@ cleanup() {
 trap handle_stop TERM INT
 trap cleanup EXIT
 
-while true; do
+while [ "$stop_requested" = "false" ]; do
   env PORT=3001 \
     WORKROOM_PAIRING_PROCESS_ROLE=serving \
     WORKROOM_PAIRING_SERVING_FILE="$state_dir/workroom-pairing/serving.json" \
@@ -40,6 +40,7 @@ while true; do
     MCP_PERSONAL_GRANTS_ENABLED=false \
     node dist/src/main.js >>"$state_dir/service.log" 2>&1 9>&- &
   child_pid=$!
+  if [ "$stop_requested" = "true" ]; then handle_stop; fi
   wait "$child_pid"
   service_exit=$?
   if [ "$stop_requested" = "true" ]; then
