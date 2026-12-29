@@ -78,8 +78,8 @@ async function run(){
     assert.equal(view.transactionId,transactionId);
     assert.equal(Date.parse(view.expiresAt),intent.expiresAt);
     const staged=async()=> (await db.$queryRaw`SELECT count(*)::int AS n FROM "WorkroomPrivateOwnerComparison" WHERE issuer=${scope.issuer}`)[0].n;
-    browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||'/usr/bin/chromium'});
-    for(const mode of ['signed-out','different-session','wrong-app','wrong-user','normal']){
+    browser=await chromium.launch({args:['--no-proxy-server','--host-resolver-rules=MAP * ~NOTFOUND'],executablePath:process.env.CHROMIUM_PATH||'/usr/bin/chromium'});
+    for(const mode of ['signed-out','different-session','wrong-app','wrong-user']){
       identity=mode;
       const tabKey=randomBytes(32).toString('base64url');
       assert.equal((await post('settings',{action:'start',transactionId})).status,404);
@@ -106,25 +106,73 @@ async function run(){
         await route.fulfill({response:res});
       });
       await page.goto(origin+callback+'?code=fixture&state='+state);
-      if(mode==='normal'){
-        const button=page.getByRole('button',{name:'Confirm pairing'});
-        await button.waitFor();
-        assert.equal(await staged(),0);
-        assert.equal((await post('settings',{action:'exchange',code:'fixture',state,tabKey})).status,404);
-        await button.click();
-        await page.getByText(/Owner paired/).waitFor();
-        assert.deepEqual(statuses,[201,201]);
-        assert.equal(await staged(),1);
-      }else{
-        await page.getByText(/Could not verify/).waitFor();
-        assert.deepEqual(statuses,mode==='signed-out'?[]:[404]);
-        assert.equal(await staged(),0);
-      }
+      await page.getByText(/Could not verify/).waitFor();
+      assert.deepEqual(statuses,mode==='signed-out'?[]:[404]);
+      assert.equal(await staged(),0);
       assert.equal(page.url(),origin+callback);
       assert.equal(exchanges-before,['signed-out','different-session'].includes(mode)?0:1);
       console.log(mode,'passed');
       await page.close();
     }
+    // Exercise the actual Settings panel. Only non-pairing UI dependencies and Discord are simulated.
+    identity='normal';
+    const panel=await browser.newPage({serviceWorkers:'block',viewport:{width:375,height:812}});
+    panel.setDefaultTimeout(10000);
+    const actions=[];
+    let browserKey, browserState;
+    await panel.addInitScript(({origin,original})=>{
+      if(location.origin===origin && location.pathname==='/settings')localStorage.setItem('auth_token',original);
+    },{origin,original});
+    await panel.route('**/*',async route=>{
+      const req=route.request(), u=new URL(req.url());
+      if(u.origin==='https://discord.com' && u.pathname==='/oauth2/authorize'){
+        const params=u.searchParams;
+        assert.equal(req.headers().authorization,undefined);
+        assert.equal(params.get('scope'),'identify');
+        assert.equal(params.get('client_id'),scope.applicationId);
+        assert.equal(params.get('redirect_uri'),origin+callback);
+        assert.equal(params.get('code_challenge_method'),'S256');
+        assert(browserKey && !u.href.includes(browserKey));
+        browserState=params.get('state');
+        challenge=params.get('code_challenge');
+        // Playwright only intercepts the first request of an HTTP redirect chain.
+        // Use a separate document navigation to keep the callback inside the fixture.
+        assert.match(browserState,/^[A-Za-z0-9_-]{43}$/);
+        const target=origin+callback+'?code=fixture&state='+browserState;
+        return route.fulfill({contentType:'text/html',body:'<script>location.replace('+JSON.stringify(target)+')</script>'});
+      }
+      if(u.origin!==origin)return route.abort();
+      if(['/settings',callback].includes(u.pathname))return route.fulfill({path:resolve(ui,'dist/index.html')});
+      if(u.pathname.startsWith('/assets/'))return route.fulfill({path:resolve(ui,'dist',u.pathname.slice(1))});
+      if(u.pathname==='/api/auth/me')return route.fulfill({json:{id:owner,name:'Fixture',email:'fixture@example.invalid',settings:{}}});
+      if(u.pathname==='/api/oauth/connections')return route.fulfill({json:[]});
+      if(![base+'settings',base+'begin'].includes(u.pathname))return route.fulfill({status:404,json:{}});
+      const body=req.postDataJSON();
+      actions.push(body.action);
+      if(body.action==='start')browserKey=body.tabKey;
+      const res=await route.fetch({url:local+u.pathname,maxRedirects:0});
+      assert.equal(res.status(),201);
+      if(body.action==='begin_owner_pairing'){
+        const reopened=await res.json();
+        assert.equal(reopened.transactionId,transactionId);
+        assert.equal(Date.parse(reopened.expiresAt),intent.expiresAt);
+      }
+      return route.fulfill({response:res});
+    });
+    await panel.goto(origin+'/settings?tab=connected-apps');
+    await panel.getByRole('button',{name:'Begin owner pairing'}).click();
+    await panel.getByRole('button',{name:'No DM? Verify with Discord'}).click();
+    const confirm=panel.getByRole('button',{name:'Confirm pairing'});
+    await confirm.waitFor();
+    assert.equal(panel.url(),origin+callback);
+    assert.equal(await panel.evaluate(()=>sessionStorage.getItem('workroom.oauth.tab')),null);
+    assert.equal(await staged(),0);
+    assert.equal((await post('settings',{action:'exchange',code:'fixture',state:browserState,tabKey:browserKey})).status,404);
+    await confirm.click();
+    await panel.getByText(/Owner paired/).waitFor();
+    assert.deepEqual(actions,['begin_owner_pairing','start','exchange','confirm']);
+    assert.equal(await staged(),1);
+    console.log('Settings buttons, simulated Discord redirect, explicit confirmation passed');
     const [row]=await db.$queryRaw`SELECT "endedAt","expiresAt","discordReceipt","launchMessageId" FROM "WorkroomPrivateOwnerPairing" WHERE id=${transactionId}::uuid`;
     assert(row.endedAt && row.expiresAt.getTime()===intent.expiresAt && !row.discordReceipt && !row.launchMessageId);
     assert.equal(await db.goalMcpTeam.count({where:{ownerId:owner}}),0);
