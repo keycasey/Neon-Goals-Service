@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, open, realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, normalize } from 'node:path';
@@ -5,8 +6,14 @@ import { z } from 'zod/v4';
 import { workroomPairingScopeSchema } from './workroom-owner-pairing-host';
 
 const abs = z.string().min(1).max(4096).refine(s=>isAbsolute(s)&&normalize(s)===s);
+const comparison = z.strictObject({
+  salt: z.string().regex(/^[A-Za-z0-9_-]{43}$/).refine(v=>Buffer.from(v,'base64url').toString('base64url')===v),
+  pin: z.string().regex(/^[a-f0-9]{64}$/),
+});
 const config = z.strictObject({
   enabled:z.literal(true),
+  // Legacy serving files remain readable but cannot open a new owner window.
+  expectedOwner:comparison.optional(),
   scope:workroomPairingScopeSchema,
   socketPath:abs,
   operatorPath:abs,
@@ -39,7 +46,23 @@ export async function readWorkroomPairingServingFile(path:string):Promise<Pairin
     }
     const result=config.safeParse(JSON.parse(await file.readFile('utf8')));
     if(!result.success)throw new Error('Protected pairing configuration unavailable');
-    return Object.freeze({...result.data,scope:Object.freeze(result.data.scope)});
+    return Object.freeze({...result.data,scope:Object.freeze(result.data.scope),
+      expectedOwner:result.data.expectedOwner && Object.freeze(result.data.expectedOwner)});
   }catch{throw new Error('Protected pairing configuration unavailable');}
   finally{await file.close();}
+}
+
+// Protected Service operator only. The owner must be independently authorized
+// before issuing this comparison. Never derive it from the first browser.
+export function pairingOwnerPin(scope: PairingServingConfig['scope'], salt: string, ownerRef: string) {
+  const {issuer,guildId,parentId,conversationId,senderId,applicationId,accountId}=scope;
+  return createHash('sha256').update(JSON.stringify(['workroom-preapproved-owner-v1',salt,
+    issuer,guildId,parentId,conversationId,senderId,applicationId,accountId,ownerRef])).digest('hex');
+}
+
+export function matchesPairingOwner(serving: PairingServingConfig, ownerRef: string) {
+  const expected=serving.expectedOwner;
+  if (!expected || !/^[A-Za-z0-9_-]{1,160}$/.test(ownerRef)) return false;
+  return timingSafeEqual(Buffer.from(expected.pin,'hex'),
+    Buffer.from(pairingOwnerPin(serving.scope,expected.salt,ownerRef),'hex'));
 }

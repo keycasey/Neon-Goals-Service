@@ -4,7 +4,7 @@ import { isAbsolute, normalize } from 'node:path';
 import { PrismaService } from '../../config/prisma.service';
 import { createWorkroomOwnerPairingHost } from './workroom-owner-pairing-host';
 import { createWorkroomOwnerPairingCustody } from './workroom-owner-pairing-custody';
-import { readWorkroomPairingServingFile, type PairingServingConfig } from './workroom-owner-pairing-serving-config';
+import { matchesPairingOwner, readWorkroomPairingServingFile, type PairingServingConfig } from './workroom-owner-pairing-serving-config';
 import { startWorkroomPairingOperator } from './workroom-owner-pairing-operator';
 import { startWorkroomOwnerPairingReturnPath } from './workroom-owner-pairing-wire';
 
@@ -45,7 +45,9 @@ export class WorkroomOwnerPairingRuntime implements OnModuleInit, OnModuleDestro
     const file=value(this.config,'WORKROOM_PAIRING_SERVING_FILE');
     if(!file)return;
     this.#serving=await readWorkroomPairingServingFile(file);
-    if(!this.#serving)return;
+    // Do not let the first authenticated account reserve a pairing request.
+    if(!this.#serving?.expectedOwner)return;
+    const serving=this.#serving;
     const scope=this.scope();
     const {socketPath,directory,operatorPath}=this.#serving;
     const lookupSocket = value(this.config,'WORKROOM_OMB_LOOKUP_SOCKET');
@@ -70,6 +72,7 @@ export class WorkroomOwnerPairingRuntime implements OnModuleInit, OnModuleDestro
     });
     const pairing = createWorkroomOwnerPairingHost({
       db:this.db, readPolicy:stillExact, stageVerifiedOwner:custody.stageVerifiedOwner,
+      isExpectedOwner: proof => !!stillExact() && matchesPairingOwner(serving,proof.ownerRef),
       async verifyDiscordReceipt(receipt) {
         // Only the authenticated dedicated pairing return listener writes this
         // confirmation, after a same-interaction challenge and exact private

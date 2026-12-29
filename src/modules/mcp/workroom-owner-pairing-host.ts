@@ -42,6 +42,8 @@ export function createWorkroomOwnerPairingHost(options: {
   verifyDiscordReceipt: (context: Readonly<{
     transactionId: string; viewId: string; interactionId: string; privateMessageId: string; scope: Scope; confirmedAt: Date;
   }>) => Promise<boolean>;
+  // Applied to both DM and Settings flows, independently of provider availability.
+  isExpectedOwner?: (proof: BrowserProof) => boolean;
   // Optional trusted, local, one-use verifier. It must independently establish
   // the expected Neon owner and a fresh Discord identity before this call.
   // No network I/O while holding the pairing row lock.
@@ -82,7 +84,8 @@ export function createWorkroomOwnerPairingHost(options: {
   };
   async function assertBrowser(tx: Tx, proof: BrowserProof, row?: Row) {
     proof.assertCurrent();
-    if ((options.settings && options.settings.isExpectedOwner(proof) !== true)
+    if ((options.isExpectedOwner && options.isExpectedOwner(proof) !== true)
+      || (options.settings && options.settings.isExpectedOwner(proof) !== true)
       || !id.safeParse(proof.ownerRef).success || !binding.safeParse(proof.sessionBinding).success
       || (row && (row.ownerRef !== proof.ownerRef || row.browserBinding !== proof.sessionBinding))
       || !await tx.user.findFirst({ where: { id: proof.ownerRef, isDemo: false }, select: { id: true } })) {
