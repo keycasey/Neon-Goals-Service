@@ -119,18 +119,56 @@ export function createWorkroomOwnerPairingHost(options: {
     transactionId: row.id, phrase: row.phrase, scopeLabel: 'Private Workroom pilot', expiresAt: row.expiresAt,
   });
 
+  const insertWindow = async (tx: Tx, scope: Scope, ttlSeconds: number) => {
+    await tx.$executeRaw`UPDATE "WorkroomPrivateOwnerPairing"
+      SET "endedAt" = clock_timestamp(), "phrase" = NULL, "browserBinding" = NULL, "ownerRef" = NULL
+      WHERE "endedAt" IS NULL AND "expiresAt" <= clock_timestamp()`;
+    const id = randomUUID();
+    const [row] = await tx.$queryRaw<{ expiresAt: Date }[]>`INSERT INTO "WorkroomPrivateOwnerPairing"
+      ("id", "scope", "expiresAt")
+      VALUES (${id}::uuid, ${JSON.stringify(scope)}::jsonb, clock_timestamp() + make_interval(secs => ${ttlSeconds}::int))
+      RETURNING "expiresAt"`;
+    if (!row) throw new Error('Pairing unavailable');
+    return { transactionId: id, scope, expiresAt: row.expiresAt.getTime() };
+  };
   return {
     open(ttlSeconds: number) {
       return safe(async tx => {
         const scope = policy();
         if (!Number.isInteger(ttlSeconds) || ttlSeconds < 30 || ttlSeconds > 600) throw new Error('Pairing unavailable');
-        await tx.$executeRaw`UPDATE "WorkroomPrivateOwnerPairing"
-          SET "endedAt" = clock_timestamp(), "phrase" = NULL, "browserBinding" = NULL, "ownerRef" = NULL
-          WHERE "endedAt" IS NULL AND "expiresAt" <= clock_timestamp()`;
-        const id = randomUUID();
-        await tx.$executeRaw`INSERT INTO "WorkroomPrivateOwnerPairing" ("id", "scope", "expiresAt")
-          VALUES (${id}::uuid, ${JSON.stringify(scope)}::jsonb, clock_timestamp() + make_interval(secs => ${ttlSeconds}::int))`;
-        return { transactionId: id };
+        const { transactionId } = await insertWindow(tx, scope, ttlSeconds);
+        return { transactionId };
+      });
+    },
+    // Protected request stream only. No model-controlled TTL, general operator
+    // command, or bootstrap/grant access. Keep the original deadline even if
+    // an operator disposes a prior request before it expires.
+    openRequestedWindow(rawScope: Scope, assertCurrent: () => void) {
+      return safe(async tx => {
+        if (!options.isExpectedOwner) throw new Error('Pairing unavailable');
+        const scope = workroomPairingScopeSchema.parse(rawScope);
+        assertPolicyCurrent(scope);
+        assertCurrent();
+        const [prior] = await tx.$queryRaw<{ id: string }[]>`
+          SELECT "id" FROM "WorkroomPrivateOwnerPairing"
+          WHERE "scope" = ${JSON.stringify(scope)}::jsonb AND "expiresAt" > clock_timestamp()
+          LIMIT 1 FOR UPDATE`;
+        if (prior) throw new Error('Pairing unavailable');
+        const window = await insertWindow(tx, scope, 120);
+        assertCurrent();
+        assertPolicyCurrent(scope);
+        return window;
+      });
+    },
+    readRequestedLaunchBind(transactionId: string, messageId: string, assertCurrent: () => void) {
+      return safe(async tx => {
+        assertCurrent();
+        const row = await active(tx, transactionId);
+        if (row.launchMessageId !== messageId || !snowflake.safeParse(messageId).success) {
+          throw new Error('Pairing unavailable');
+        }
+        assertCurrent();
+        return { transactionId, messageId, scope: row.scope, expiresAt: row.expiresAt.getTime() };
       });
     },
     // Operator-only readback after uncertain launch/receipt delivery.
@@ -156,12 +194,18 @@ export function createWorkroomOwnerPairingHost(options: {
       });
     },
     // The launch control is posted by the host, never by a pairing participant.
-    bindLaunchControl(transactionId: string, launchMessageId: string) {
+    bindLaunchControl(transactionId: string, launchMessageId: string, assertCurrent?: () => void) {
       return safe(async tx => {
+        assertCurrent?.();
         const row = await active(tx, transactionId);
         if (!snowflake.safeParse(launchMessageId).success || row.launchMessageId) throw new Error('Pairing unavailable');
         await tx.$executeRaw`UPDATE "WorkroomPrivateOwnerPairing" SET "launchMessageId" = ${launchMessageId}
           WHERE "id" = ${row.id}::uuid`;
+        if (assertCurrent) {
+          await assertTime(tx, row);
+          assertPolicyCurrent(row.scope);
+          assertCurrent();
+        }
         return { bound: true };
       });
     },
