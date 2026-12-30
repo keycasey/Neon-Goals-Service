@@ -111,3 +111,11 @@ Pushes to `main` run `.github/workflows/deploy.yml`: locked install, Prisma gene
 In [Google Cloud Auth Platform](https://console.cloud.google.com/auth/clients), create a **Web application** OAuth client and register the exact backend callback URI (production: `https://goals.keycasey.com/api/auth/google/callback`). Configure the consent screen audience; in testing mode, add the account as a test user. Set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_CALLBACK_URL` in the service environment. Keep the client secret out of the frontend and source control. `FRONTEND_URL` must point to the Neon UI.
 
 First sign-in creates an account from a verified Google identity. Returning users are matched by Google's account ID, not email. If an existing Neon account uses the same email, use its original sign-in method; Google sign-in does not automatically link it.
+
+### Workroom recovery interlock
+
+The deployment job checks for `/var/lib/neon-workroom-recovery.hold` **after** taking the existing deployment lock and **before** changing the checkout. Any entry, including a dangling link, or failure to inspect its parent blocks deployment. The supervisor checks at each Node launch and keeps pairing disabled during a hold. This does not withdraw an already running process or grant access when absent.
+
+Before opening admission, the trusted maintenance operator must hold the same exclusive lock, verify the intended serving process, create the root-only hold directory exclusively and fsync its parent. The hold survives process loss. Neither the deployment job nor the supervisor clears it. Reconcile the exact attempt under exclusion after withdrawal, including possible Discord delivery, Service state, and custody. Unknown means stay closed; no repost, disposal or automatic retry. Only the authorized operator may clear the exact hold after reconciliation. A restart during a hold stays pairing-disabled until a separately coordinated launch.
+
+Offline Linux check after build: `python3 scripts/qa/workroom-recovery-hold.py` (temporary paths, supervisor probe, no HTTP listener).
