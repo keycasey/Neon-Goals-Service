@@ -9,9 +9,10 @@ const { WorkroomOwnerPairingRuntime } = require('../dist/src/modules/mcp/workroo
 const { pairingOwnerPin, matchesPairingOwner, readWorkroomPairingServingFile } =
   require('../dist/src/modules/mcp/workroom-owner-pairing-serving-config');
 
-async function main() {
+async function main(stream = false) {
   const url = new URL(process.env.PAIRING_SETTINGS_TEST_DATABASE_URL);
   assert.equal(url.hostname,'127.0.0.1');
+  assert.notEqual(url.port,'32771');
   assert.equal(url.pathname,'/pairing_settings_fixture');
   const db = new PrismaClient({ datasourceUrl: url.href });
   const directory = await mkdtemp('/tmp/neon-owner-');
@@ -46,6 +47,10 @@ async function main() {
     await db.user.createMany({ data:[ownerRef,other].map(id=>({id,name:'Fixture',email:id+'@example.invalid'})) });
     await runtime.onModuleInit();
     assert(runtime.isPairingActive());
+    if (stream) {
+      await require('./qa/workroom-admitted-stream.cjs')({ runtime, directory, scope, db, proof });
+      return;
+    }
     const controls=runtime.hostControls();
     const {transactionId}=await controls.open(60);
     assert.equal(await runtime.beginBrowser({...proof,ownerRef:other}),null);
@@ -68,4 +73,4 @@ async function main() {
     await rm(directory,{recursive:true,force:true});
   }
 }
-main().catch(error=>{ console.error(error.name,error.code||'check failed',error.stack?.split('\n').find(line=>line.includes('verify-pairing-owner.cjs'))); process.exitCode=1; });
+main().then(()=>main(true)).catch(error=>{ console.error(error.name,error.code||'check failed',error.stack?.split('\n').find(line=>line.includes('verify-pairing-owner.cjs'))); process.exitCode=1; });

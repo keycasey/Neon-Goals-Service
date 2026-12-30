@@ -2,6 +2,7 @@ import { createSettingsOAuth } from './workroom-settings-oauth';
 import type { BrowserProof } from './workroom-owner-pairing-host';
 import { Injectable, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import type { Socket } from 'node:net';
 import { isAbsolute, normalize } from 'node:path';
 import { PrismaService } from '../../config/prisma.service';
 import { createWorkroomOwnerPairingHost } from './workroom-owner-pairing-host';
@@ -9,6 +10,7 @@ import { createWorkroomOwnerPairingCustody } from './workroom-owner-pairing-cust
 import { matchesPairingOwner, readWorkroomPairingServingFile, type PairingServingConfig } from './workroom-owner-pairing-serving-config';
 import { startWorkroomPairingOperator } from './workroom-owner-pairing-operator';
 import { startWorkroomOwnerPairingReturnPath } from './workroom-owner-pairing-wire';
+import { serveWorkroomPairingRequestStream } from './workroom-pairing-request-stream';
 
 type Core = ReturnType<typeof createWorkroomOwnerPairingHost>;
 type Custody = ReturnType<typeof createWorkroomOwnerPairingCustody>;
@@ -23,6 +25,7 @@ export class WorkroomOwnerPairingRuntime implements OnModuleInit, OnModuleDestro
   #listener?: Listener;
   #operator?: Awaited<ReturnType<typeof startWorkroomPairingOperator>>;
   #serving?:PairingServingConfig;
+  #requestStream?: Socket;
 
   constructor(private readonly db: PrismaService, private readonly config: ConfigService) {}
 
@@ -120,8 +123,34 @@ export class WorkroomOwnerPairingRuntime implements OnModuleInit, OnModuleDestro
     this.#core = undefined;
     this.#custody = undefined;
     this.#serving = undefined;
+    this.#requestStream?.destroy();
+    this.#requestStream = undefined;
     await Promise.all([listener?.close(),operator?.close()]);
     await pairing?.clearExpired();
+  }
+
+  async serveAdmittedRequest(socket: Socket, assertAttested: () => void): Promise<void> {
+    const core = this.#core;
+    const scope = this.scope();
+    if (!core || !scope || this.#requestStream || socket.destroyed || !socket.writable) {
+      socket.destroy();
+      return;
+    }
+    const assertCurrent = () => {
+      assertAttested();
+      if (this.#core !== core || this.scope() !== scope || this.#requestStream !== socket) {
+        throw new Error('Protected Workroom pairing request is no longer current');
+      }
+    };
+    this.#requestStream = socket;
+    try {
+      assertCurrent();
+      await serveWorkroomPairingRequestStream(socket,core,assertCurrent);
+    } catch {
+      socket.destroy();
+    } finally {
+      if (this.#requestStream === socket) this.#requestStream = undefined;
+    }
   }
 
   async startSettings(id:string, proof:BrowserProof) {
