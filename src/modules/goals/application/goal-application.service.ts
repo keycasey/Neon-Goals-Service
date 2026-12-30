@@ -152,6 +152,8 @@ export class GoalApplicationService {
       const common = {
         userId: typeof actor === 'string' ? actor : actor.userId,
         ...(typeof actor !== 'string' && { mcpTeamId: actor.teamId }),
+        agentCreated: true,
+        briefPending: true,
         type: input.type as GoalType,
         title: input.title,
         description: input.description ?? '',

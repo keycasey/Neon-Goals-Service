@@ -1,4 +1,6 @@
 import {
+  BadRequestException,
+  ForbiddenException,
   Controller,
   Get,
   Post,
@@ -10,6 +12,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { publicGoalStatuses, type PublicGoalStatus } from './application/goal-contract.types';
+import { GoalBriefService, goalBriefSchema } from './goal-brief.service';
 import { GoalsService } from './goals.service';
 import { ScraperService } from '../scraper/scraper.service';
 import { JwtOrApiKeyGuard } from '../../common/guards/jwt-or-api-key.guard';
@@ -35,6 +38,7 @@ export class GoalsController {
   constructor(
     private goalsService: GoalsService,
     private scraperService: ScraperService,
+    private goalBriefService: GoalBriefService,
   ) {}
 
   @Get()
@@ -63,32 +67,36 @@ export class GoalsController {
   async createItemGoal(
     @CurrentUser('userId') userId: string,
     @Body() data: CreateItemGoalDto,
+    @CurrentUser('isAgent') isAgent?: boolean,
   ) {
-    return this.goalsService.createItemGoal(userId, data);
+    return this.goalsService.createItemGoal(userId, data, isAgent);
   }
 
   @Post('finance')
   async createFinanceGoal(
     @CurrentUser('userId') userId: string,
     @Body() data: CreateFinanceGoalDto,
+    @CurrentUser('isAgent') isAgent?: boolean,
   ) {
-    return this.goalsService.createFinanceGoal(userId, data);
+    return this.goalsService.createFinanceGoal(userId, data, isAgent);
   }
 
   @Post('action')
   async createActionGoal(
     @CurrentUser('userId') userId: string,
     @Body() data: CreateActionGoalDto,
+    @CurrentUser('isAgent') isAgent?: boolean,
   ) {
-    return this.goalsService.createActionGoal(userId, data);
+    return this.goalsService.createActionGoal(userId, data, isAgent);
   }
 
   @Post('group')
   async createGroupGoal(
     @CurrentUser('userId') userId: string,
     @Body() data: CreateGroupGoalDto,
+    @CurrentUser('isAgent') isAgent?: boolean,
   ) {
-    return this.goalsService.createGroupGoal(userId, data);
+    return this.goalsService.createGroupGoal(userId, data, isAgent);
   }
 
   @Patch(':id')
@@ -98,6 +106,19 @@ export class GoalsController {
     @Body() data: UpdateGoalDto,
   ) {
     return this.goalsService.update(id, userId, data);
+  }
+
+  @Patch(':id/brief')
+  async editBrief(
+    @Param('id') id: string,
+    @CurrentUser('userId') userId: string,
+    @CurrentUser('isAgent') isAgent: boolean | undefined,
+    @Body() body: unknown,
+  ) {
+    if (isAgent) throw new ForbiddenException('Only the account owner can edit the display brief');
+    const input = goalBriefSchema.nullable().safeParse((body as { brief?: unknown } | null)?.brief);
+    if (!input.success) throw new BadRequestException('Provide a short title and summary, or reset the brief');
+    return this.goalBriefService.setOverride(id, userId, input.data);
   }
 
   @Patch(':id/item')

@@ -325,6 +325,8 @@ export class GoalCommandService {
     if (type === 'action') {
       return this.prisma.goal.create({
         data: {
+          agentCreated: true,
+          briefPending: true,
           type: 'action',
           title,
           description: description || `Working on: ${title}`,
@@ -375,6 +377,8 @@ export class GoalCommandService {
 
       const goal = await this.prisma.goal.create({
         data: {
+          agentCreated: true,
+          briefPending: true,
           type: 'item',
           title,
           description: description || `Saving for: ${title}`,
@@ -410,6 +414,8 @@ export class GoalCommandService {
     if (type === 'group') {
       return this.prisma.goal.create({
         data: {
+          agentCreated: true,
+          briefPending: true,
           type: 'group',
           title,
           description: description || `Project: ${title}`,
@@ -436,6 +442,8 @@ export class GoalCommandService {
     if (type === 'finance') {
       return this.prisma.goal.create({
         data: {
+          agentCreated: true,
+          briefPending: true,
           type: 'finance',
           title,
           description: description || `Financial goal: ${title}`,
@@ -519,6 +527,8 @@ export class GoalCommandService {
     if (type === 'action') {
       return this.prisma.goal.create({
         data: {
+          agentCreated: true,
+          briefPending: true,
           type: 'action',
           title,
           description: description || `Step toward: ${parentGoal.title}`,
@@ -559,6 +569,8 @@ export class GoalCommandService {
 
       const subgoal = await this.prisma.goal.create({
         data: {
+          agentCreated: true,
+          briefPending: true,
           type: 'item',
           title,
           description: description || `Item toward: ${parentGoal.title}`,
@@ -596,6 +608,8 @@ export class GoalCommandService {
     if (type === 'finance') {
       return this.prisma.goal.create({
         data: {
+          agentCreated: true,
+          briefPending: true,
           type: 'finance',
           title,
           description: description || `Savings toward: ${parentGoal.title}`,
