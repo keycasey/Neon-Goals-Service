@@ -12,8 +12,12 @@ never changes a goal's update timestamp, requirements, status, or override.
 
 ## Activation
 
-**Off by default.** Enable with `GOAL_BRIEF_AI_ENABLED=true` and the existing
-`OPENAI_API_KEY` only on the authorized backend after approval for model use.
+**Off by default.** On the authorized backend, set `GOAL_BRIEF_AI_ENABLED=true`,
+the existing `OPENAI_API_KEY`, and `GOAL_BRIEF_AI_CREATED_AFTER` to the UTC
+activation timestamp (canonical ISO 8601 with milliseconds, e.g.
+`2026-12-30T20:00:00.000Z`). Missing or invalid cutoff prevents calls. Only
+goals created strictly after the cutoff are eligible, even after a source edit.
+Keep the cutoff fixed on routine restarts.
 This sends the goal title and up to 6,000 characters of description to OpenAI
 (no goal IDs, account records, tools, attachments, or chat history). Basic redaction
 removes common sensitive values; it is not a guarantee against sensitive input.

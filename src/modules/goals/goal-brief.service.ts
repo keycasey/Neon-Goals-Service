@@ -45,10 +45,14 @@ export class GoalBriefService {
   async generatePending() {
     const apiKey = this.config.get<string>('OPENAI_API_KEY');
     if (this.running || !apiKey || this.config.get<string>('GOAL_BRIEF_AI_ENABLED') !== 'true') return;
+    const cutoff = this.config.get<string>('GOAL_BRIEF_AI_CREATED_AFTER');
+    if (!cutoff || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(cutoff)) return;
+    const createdAfter = new Date(cutoff);
+    if (!Number.isFinite(createdAfter.getTime()) || createdAfter.toISOString() !== cutoff) return;
     this.running = true;
     try {
       const rows = await this.prisma.goal.findMany({
-        where: { agentCreated: true, briefPending: true },
+        where: { agentCreated: true, briefPending: true, createdAt: { gt: createdAfter } },
         orderBy: { id: 'asc' },
         take: 3,
         select: { id: true, userId: true, briefSourceVersion: true, title: true, description: true },

@@ -13,7 +13,11 @@ afterAll(async () => { await prisma?.$disconnect(); });
 test.skipIf(!prisma)('agent brief generation, ownership, stale jobs and fallback with Postgres', async () => {
   const db = prisma!;
   const app = new GoalApplicationService(db);
-  const config = new ConfigService({ GOAL_BRIEF_AI_ENABLED: 'true', OPENAI_API_KEY: 'disposable-mock-not-a-real-key' });
+  const cutoff = new Date(Date.now() - 60_000);
+  const config = new ConfigService({
+    GOAL_BRIEF_AI_ENABLED: 'true', OPENAI_API_KEY: 'disposable-mock-not-a-real-key',
+    GOAL_BRIEF_AI_CREATED_AFTER: cutoff.toISOString(),
+  });
   const id = randomUUID();
   const owner = await db.user.create({ data: { name: 'Fixture', email: `brief-${id}@example.test` } });
   const other = await db.user.create({ data: { name: 'Other', email: `other-${id}@example.test` } });
@@ -26,6 +30,11 @@ test.skipIf(!prisma)('agent brief generation, ownership, stale jobs and fallback
   }
   const worker = new StubJob(db, config);
   try {
+    const older = await db.goal.create({ data: {
+      userId: owner.id, type: 'action', title: 'Pre-activation goal', description: '',
+      agentCreated: true, briefPending: true, createdAt: cutoff,
+    } });
+    await db.goal.update({ where: { id: older.id }, data: { description: 'Edited after activation' } });
     const description = '# Board setup\n\n- Verify private access\n- Keep the original notes.';
     const source = await app.createGoal(owner.id, {
       type: 'action', title: 'Long original board title', description, details: {}, clientRequestId: id,
@@ -43,6 +52,9 @@ test.skipIf(!prisma)('agent brief generation, ownership, stale jobs and fallback
     await worker.generatePending();
     const generated = await db.goal.findUniqueOrThrow({ where: key });
     expect(generated.generatedBrief).toEqual(draft);
+    expect(await db.goal.findUniqueOrThrow({ where: { id: older.id } })).toMatchObject({
+      generatedBrief: null, briefPending: true,
+    });
     expect(generated.briefOverride).toEqual(override);
     expect(generated.updatedAt).toEqual(before.updatedAt);
     expect(generated.briefPending).toBe(false);
