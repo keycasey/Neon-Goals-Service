@@ -30,6 +30,7 @@ jobs:
         with:
           bun-version-file: .bun-version
       - run: bun install --frozen-lockfile
+      - run: bash scripts/generate-team-contract.sh --check contracts/generated/team.v1.ts
       - run: bun audit --audit-level=critical
       - run: bun run prisma:generate
       - run: bunx prisma migrate deploy
