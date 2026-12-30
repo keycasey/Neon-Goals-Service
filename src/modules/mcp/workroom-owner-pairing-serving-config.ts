@@ -12,6 +12,7 @@ const comparison = z.strictObject({
 });
 const config = z.strictObject({
   enabled:z.literal(true),
+  requestAdmission:z.literal('root-broker-v1').optional(),
   // Legacy serving files remain readable but cannot open a new owner window.
   expectedOwner:comparison.optional(),
   // Pin the verified DM recipient independently of the requesting Discord user.
@@ -24,7 +25,7 @@ const config = z.strictObject({
 });
 export type PairingServingConfig = Readonly<z.output<typeof config>>;
 
-export async function readWorkroomPairingServingFile(path:string):Promise<PairingServingConfig|undefined>{
+export async function readWorkroomPairingServingFile(path:string, capture?:(digest:string)=>void):Promise<PairingServingConfig|undefined>{
   if(!abs.safeParse(path).success)throw new Error('Invalid protected pairing path');
   const entry=await lstat(path).catch(error=>{
     if((error as NodeJS.ErrnoException).code==='ENOENT')return null;
@@ -47,8 +48,10 @@ export async function readWorkroomPairingServingFile(path:string):Promise<Pairin
     if(!st.isFile()||st.uid!==process.getuid?.()||st.nlink!==1||(st.mode&0o777)!==0o600||st.size>4096){
       throw new Error('Protected pairing configuration unavailable');
     }
-    const result=config.safeParse(JSON.parse(await file.readFile('utf8')));
+    const raw=await file.readFile();
+    const result=config.safeParse(JSON.parse(raw.toString('utf8')));
     if(!result.success)throw new Error('Protected pairing configuration unavailable');
+    capture?.(createHash('sha256').update(raw).digest('hex'));
     return Object.freeze({...result.data,scope:Object.freeze(result.data.scope),
       expectedOwner:result.data.expectedOwner && Object.freeze(result.data.expectedOwner)});
   }catch{throw new Error('Protected pairing configuration unavailable');}

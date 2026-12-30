@@ -1,3 +1,4 @@
+import { armRequestAdmission } from './workroom-request-admission';
 import { createSettingsOAuth } from './workroom-settings-oauth';
 import type { BrowserProof } from './workroom-owner-pairing-host';
 import { Injectable, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
@@ -25,6 +26,7 @@ export class WorkroomOwnerPairingRuntime implements OnModuleInit, OnModuleDestro
   #listener?: Listener;
   #operator?: Awaited<ReturnType<typeof startWorkroomPairingOperator>>;
   #serving?:PairingServingConfig;
+  #withdraw?: () => void;
   #requestStream?: Socket;
 
   constructor(private readonly db: PrismaService, private readonly config: ConfigService) {}
@@ -50,7 +52,8 @@ export class WorkroomOwnerPairingRuntime implements OnModuleInit, OnModuleDestro
       || value(this.config,'WORKROOM_OWNER_PAIRING_ENABLED')==='false') return;
     const file=value(this.config,'WORKROOM_PAIRING_SERVING_FILE');
     if(!file)return;
-    this.#serving=await readWorkroomPairingServingFile(file);
+    let digest:string;
+    this.#serving=await readWorkroomPairingServingFile(file, hash=>{digest=hash;});
     // Do not let the first authenticated account reserve a pairing request.
     if(!this.#serving?.expectedOwner)return;
     const serving=this.#serving;
@@ -99,7 +102,7 @@ export class WorkroomOwnerPairingRuntime implements OnModuleInit, OnModuleDestro
     if (!expired) throw new Error('Protected Workroom pairing database unavailable');
     const listener = await startWorkroomOwnerPairingReturnPath({ socketPath, pairing });
     try {
-      if (operatorPath) this.#operator = await startWorkroomPairingOperator(operatorPath, {
+      if (operatorPath && !serving.requestAdmission) this.#operator = await startWorkroomPairingOperator(operatorPath, {
         open:pairing.open, status:pairing.status, bindLaunchControl:pairing.bindLaunchControl,
         disposeExact:pairing.disposeExact, publishPreparedFile:custody.publishPreparedFile,
       });
@@ -111,9 +114,20 @@ export class WorkroomOwnerPairingRuntime implements OnModuleInit, OnModuleDestro
     this.#settings = settings;
     this.#core = pairing;
     this.#custody = custody;
+    if (serving.requestAdmission) {
+      try {
+        this.#withdraw=armRequestAdmission(file,digest,
+          (socket,attest)=>this.serveAdmittedRequest(socket,attest));
+      } catch {
+        await this.onModuleDestroy();
+        throw new Error('Protected request startup refused');
+      }
+    }
   }
 
   async onModuleDestroy() {
+    this.#withdraw?.();
+    this.#withdraw=undefined;
     const listener = this.#listener;
     const operator = this.#operator;
     this.#operator = undefined;
