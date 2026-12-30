@@ -30,7 +30,23 @@ trap handle_stop TERM INT
 trap cleanup EXIT
 
 while [ "$stop_requested" = "false" ]; do
-  env PORT=3001 \
+  # Keep the API available after a crash, but never re-arm pairing on
+  # unresolved recovery or an unreadable hold. Only the operator clears it.
+  pairing_env=()
+  if ! /usr/bin/python3 -I -B - <<'PYTHON'
+import os
+root = os.open('/var/lib', os.O_DIRECTORY | os.O_NOFOLLOW)
+try:
+    os.stat('neon-workroom-recovery.hold', dir_fd=root, follow_symlinks=False)
+except FileNotFoundError:
+    pass
+else:
+    raise SystemExit(1)
+PYTHON
+  then
+    pairing_env=(WORKROOM_OWNER_PAIRING_ENABLED=false)
+  fi
+  env "${pairing_env[@]}" PORT=3001 \
     WORKROOM_PAIRING_PROCESS_ROLE=serving \
     WORKROOM_PAIRING_SERVING_FILE="$state_dir/workroom-pairing/serving.json" \
     NODE_ENV=production \

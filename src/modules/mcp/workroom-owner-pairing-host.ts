@@ -12,7 +12,12 @@ export const workroomPairingScopeSchema = z.strictObject({
   senderId: snowflake, applicationId: snowflake, accountId: id,
 });
 type Scope = Readonly<z.output<typeof workroomPairingScopeSchema>>;
-type BrowserProof = Readonly<{ ownerRef: string; sessionBinding: string; assertCurrent: () => void }>;
+export type BrowserProof = Readonly<{ tabKey?: string; confirmation?: string; ownerRef: string; sessionBinding: string; assertCurrent: () => void }>;
+// Internal verifier output only. Never deserialize this from a request or relay.
+export type SettingsWitness = Readonly<{
+  ownerRef: string; sessionBinding: string; discordUserId: string; applicationId: string;
+  transactionId: string; deadlineMs: number; verifiedAtMs: number; validUntilMs: number;
+}>;
 type DiscordProof = Readonly<{
   scope: Scope; interactionId: string; originMessageId: string; originPrivate: boolean; assertCurrent: () => void;
 }>;
@@ -37,6 +42,16 @@ export function createWorkroomOwnerPairingHost(options: {
   verifyDiscordReceipt: (context: Readonly<{
     transactionId: string; viewId: string; interactionId: string; privateMessageId: string; scope: Scope; confirmedAt: Date;
   }>) => Promise<boolean>;
+  // Applied to both DM and Settings flows, independently of provider availability.
+  isExpectedOwner?: (proof: BrowserProof) => boolean;
+  // Optional trusted, local, one-use verifier. It must independently establish
+  // the expected Neon owner and a fresh Discord identity before this call.
+  // No network I/O while holding the pairing row lock.
+  settings?: {
+    readonly expectedDiscordOwnerId: string;
+    isExpectedOwner: (proof: BrowserProof) => boolean;
+    consume: (transactionId: string, proof: BrowserProof) => SettingsWitness | undefined;
+  };
   // Produce a host-private outbox record in the same database transaction.
   // This must not publish a pin, create a grant/team/worker or perform outbound I/O.
   stageVerifiedOwner: (tx: Tx, binding: Readonly<{ transactionId: string; ownerRef: string; scope: Scope }>) => Promise<void>;
@@ -70,7 +85,9 @@ export function createWorkroomOwnerPairingHost(options: {
   };
   async function assertBrowser(tx: Tx, proof: BrowserProof, row?: Row) {
     proof.assertCurrent();
-    if (!id.safeParse(proof.ownerRef).success || !binding.safeParse(proof.sessionBinding).success
+    if ((options.isExpectedOwner && options.isExpectedOwner(proof) !== true)
+      || (options.settings && options.settings.isExpectedOwner(proof) !== true)
+      || !id.safeParse(proof.ownerRef).success || !binding.safeParse(proof.sessionBinding).success
       || (row && (row.ownerRef !== proof.ownerRef || row.browserBinding !== proof.sessionBinding))
       || !await tx.user.findFirst({ where: { id: proof.ownerRef, isDemo: false }, select: { id: true } })) {
       throw new Error('Pairing unavailable');
@@ -83,22 +100,76 @@ export function createWorkroomOwnerPairingHost(options: {
       throw new Error('Pairing unavailable');
     }
   }
+  async function stageAndEnd(tx: Tx, row: Row, proof: BrowserProof, recheck: () => void) {
+    await assertTime(tx, row);
+    assertPolicyCurrent(row.scope);
+    proof.assertCurrent();
+    recheck();
+    await options.stageVerifiedOwner(tx, { transactionId: row.id, ownerRef: proof.ownerRef, scope: row.scope });
+    await assertTime(tx, row);
+    assertPolicyCurrent(row.scope);
+    proof.assertCurrent();
+    recheck();
+    const ended = await tx.$executeRaw`UPDATE "WorkroomPrivateOwnerPairing"
+      SET "endedAt" = clock_timestamp(), "phrase" = NULL, "browserBinding" = NULL, "ownerRef" = NULL
+      WHERE "id" = ${row.id}::uuid AND "endedAt" IS NULL AND "expiresAt" > clock_timestamp()`;
+    if (ended !== 1) throw new Error('Pairing unavailable');
+    return { paired: true };
+  }
   const display = (row: Row) => ({
     transactionId: row.id, phrase: row.phrase, scopeLabel: 'Private Workroom pilot', expiresAt: row.expiresAt,
   });
 
+  const insertWindow = async (tx: Tx, scope: Scope, ttlSeconds: number) => {
+    await tx.$executeRaw`UPDATE "WorkroomPrivateOwnerPairing"
+      SET "endedAt" = clock_timestamp(), "phrase" = NULL, "browserBinding" = NULL, "ownerRef" = NULL
+      WHERE "endedAt" IS NULL AND "expiresAt" <= clock_timestamp()`;
+    const id = randomUUID();
+    const [row] = await tx.$queryRaw<{ expiresAt: Date }[]>`INSERT INTO "WorkroomPrivateOwnerPairing"
+      ("id", "scope", "expiresAt")
+      VALUES (${id}::uuid, ${JSON.stringify(scope)}::jsonb, clock_timestamp() + make_interval(secs => ${ttlSeconds}::int))
+      RETURNING "expiresAt"`;
+    if (!row) throw new Error('Pairing unavailable');
+    return { transactionId: id, scope, expiresAt: row.expiresAt.getTime() };
+  };
   return {
     open(ttlSeconds: number) {
       return safe(async tx => {
         const scope = policy();
         if (!Number.isInteger(ttlSeconds) || ttlSeconds < 30 || ttlSeconds > 600) throw new Error('Pairing unavailable');
-        await tx.$executeRaw`UPDATE "WorkroomPrivateOwnerPairing"
-          SET "endedAt" = clock_timestamp(), "phrase" = NULL, "browserBinding" = NULL, "ownerRef" = NULL
-          WHERE "endedAt" IS NULL AND "expiresAt" <= clock_timestamp()`;
-        const id = randomUUID();
-        await tx.$executeRaw`INSERT INTO "WorkroomPrivateOwnerPairing" ("id", "scope", "expiresAt")
-          VALUES (${id}::uuid, ${JSON.stringify(scope)}::jsonb, clock_timestamp() + make_interval(secs => ${ttlSeconds}::int))`;
-        return { transactionId: id };
+        const { transactionId } = await insertWindow(tx, scope, ttlSeconds);
+        return { transactionId };
+      });
+    },
+    // Protected request stream only. No model-controlled TTL, general operator
+    // command, or bootstrap/grant access. Keep the original deadline even if
+    // an operator disposes a prior request before it expires.
+    openRequestedWindow(rawScope: Scope, assertCurrent: () => void) {
+      return safe(async tx => {
+        if (!options.isExpectedOwner) throw new Error('Pairing unavailable');
+        const scope = workroomPairingScopeSchema.parse(rawScope);
+        assertPolicyCurrent(scope);
+        assertCurrent();
+        const [prior] = await tx.$queryRaw<{ id: string }[]>`
+          SELECT "id" FROM "WorkroomPrivateOwnerPairing"
+          WHERE "scope" = ${JSON.stringify(scope)}::jsonb AND "expiresAt" > clock_timestamp()
+          LIMIT 1 FOR UPDATE`;
+        if (prior) throw new Error('Pairing unavailable');
+        const window = await insertWindow(tx, scope, 120);
+        assertCurrent();
+        assertPolicyCurrent(scope);
+        return window;
+      });
+    },
+    readRequestedLaunchBind(transactionId: string, messageId: string, assertCurrent: () => void) {
+      return safe(async tx => {
+        assertCurrent();
+        const row = await active(tx, transactionId);
+        if (row.launchMessageId !== messageId || !snowflake.safeParse(messageId).success) {
+          throw new Error('Pairing unavailable');
+        }
+        assertCurrent();
+        return { transactionId, messageId, scope: row.scope, expiresAt: row.expiresAt.getTime() };
       });
     },
     // Operator-only readback after uncertain launch/receipt delivery.
@@ -106,6 +177,14 @@ export function createWorkroomOwnerPairingHost(options: {
       return safe(async tx => {
         const row = await active(tx);
         return { transactionId:row.id, launchBound:row.launchMessageId !== null };
+      });
+    },
+    settingsDeadline(transactionId: string, proof: BrowserProof) {
+      return safe(async tx => {
+        const row = await active(tx, transactionId);
+        await assertBrowser(tx, proof, row);
+        await assertTime(tx, row);
+        return row.expiresAt.getTime();
       });
     },
     beginBrowser(proof: BrowserProof) {
@@ -124,12 +203,18 @@ export function createWorkroomOwnerPairingHost(options: {
       });
     },
     // The launch control is posted by the host, never by a pairing participant.
-    bindLaunchControl(transactionId: string, launchMessageId: string) {
+    bindLaunchControl(transactionId: string, launchMessageId: string, assertCurrent?: () => void) {
       return safe(async tx => {
+        assertCurrent?.();
         const row = await active(tx, transactionId);
         if (!snowflake.safeParse(launchMessageId).success || row.launchMessageId) throw new Error('Pairing unavailable');
         await tx.$executeRaw`UPDATE "WorkroomPrivateOwnerPairing" SET "launchMessageId" = ${launchMessageId}
           WHERE "id" = ${row.id}::uuid`;
+        if (assertCurrent) {
+          await assertTime(tx, row);
+          assertPolicyCurrent(row.scope);
+          assertCurrent();
+        }
         return { bound: true };
       });
     },
@@ -188,17 +273,29 @@ export function createWorkroomOwnerPairingHost(options: {
             interactionId: row.discordReceipt, confirmedAt: row.confirmedAt,
           })) throw new Error('Pairing unavailable');
         await assertBrowser(tx, proof, row);
-        await assertTime(tx, row);
-        assertPolicyCurrent(row.scope);
-        proof.assertCurrent();
-        await options.stageVerifiedOwner(tx, { transactionId: row.id, ownerRef: row.ownerRef, scope: row.scope });
-        await assertTime(tx, row);
-        assertPolicyCurrent(row.scope);
-        proof.assertCurrent();
-        await tx.$executeRaw`UPDATE "WorkroomPrivateOwnerPairing"
-          SET "endedAt" = clock_timestamp(), "phrase" = NULL, "browserBinding" = NULL, "ownerRef" = NULL
-          WHERE "id" = ${row.id}::uuid`;
-        return { paired: true };
+        return stageAndEnd(tx, row, proof, () => {});
+      });
+    },
+    // No view, launch message or fabricated Discord receipt. The trusted
+    // verifier names the original request; this method cannot discover one.
+    completeSettings(transactionId: string, proof: BrowserProof) {
+      return safe(async tx => {
+        if (!options.settings || !windowId.safeParse(transactionId).success)
+          throw new Error('Pairing unavailable');
+        const row = await active(tx, transactionId);
+        await assertBrowser(tx, proof, row.ownerRef === null ? undefined : row);
+        const witness = options.settings.consume(transactionId, proof);
+        if (!witness || witness.transactionId !== row.id || witness.ownerRef !== proof.ownerRef
+          || witness.sessionBinding !== proof.sessionBinding || !snowflake.safeParse(options.settings.expectedDiscordOwnerId).success
+          || witness.discordUserId !== options.settings.expectedDiscordOwnerId
+          || witness.applicationId !== row.scope.applicationId || witness.deadlineMs !== row.expiresAt.getTime()
+          || !Number.isSafeInteger(witness.verifiedAtMs) || !Number.isSafeInteger(witness.validUntilMs)
+          || witness.validUntilMs > witness.deadlineMs || witness.validUntilMs - witness.verifiedAtMs > 60_000)
+          throw new Error('Pairing unavailable');
+        return stageAndEnd(tx, row, proof, () => {
+          const now = Date.now();
+          if (now < witness.verifiedAtMs || now >= witness.validUntilMs) throw new Error('Pairing unavailable');
+        });
       });
     },
     // Operator custody only. Exact ID required; works on a disabled or expired

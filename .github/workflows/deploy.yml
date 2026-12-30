@@ -30,6 +30,22 @@ jobs:
           (umask 077; touch /home/ec2-user/.neon-goals/deploy.lock)
           exec 8>>/home/ec2-user/.neon-goals/deploy.lock
           flock -w 300 8 || exit 1
+          # A crash drops flock, not the operator's persistent recovery hold.
+          # Inline: the on-disk checkout is not the incoming workflow revision.
+          if ! /usr/bin/python3 -I -B - <<'PYTHON'
+          import os
+          root = os.open('/var/lib', os.O_DIRECTORY | os.O_NOFOLLOW)
+          try:
+              os.stat('neon-workroom-recovery.hold', dir_fd=root, follow_symlinks=False)
+          except FileNotFoundError:
+              pass
+          else:
+              raise SystemExit(1)
+          PYTHON
+          then
+            echo "::error::Cannot establish Workroom recovery clearance; deployment stopped"
+            exit 1
+          fi
           # Reset any local changes to ensure clean state from CI only
           git reset --hard HEAD
           git clean -fd
