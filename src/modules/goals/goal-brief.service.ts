@@ -1,4 +1,4 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, OnApplicationBootstrap } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Interval } from '@nestjs/schedule';
 import OpenAI from 'openai';
@@ -35,20 +35,34 @@ export function parseGeneratedBrief(payload: string): GoalBrief | null {
 }
 
 @Injectable()
-export class GoalBriefService {
+export class GoalBriefService implements OnApplicationBootstrap {
   private readonly logger = new Logger(GoalBriefService.name);
   private running = false;
 
   constructor(private readonly prisma: PrismaService, private readonly config: ConfigService) {}
 
+  private generationCutoff(): Date | null {
+    if (!this.config.get<string>('OPENAI_API_KEY')?.trim() ||
+        this.config.get<string>('GOAL_BRIEF_AI_ENABLED') !== 'true') return null;
+    const cutoff = this.config.get<string>('GOAL_BRIEF_AI_CREATED_AFTER');
+    if (!cutoff || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(cutoff)) return null;
+    const createdAfter = new Date(cutoff);
+    return Number.isFinite(+createdAfter) && createdAfter.toISOString() === cutoff ? createdAfter : null;
+  }
+
+  onApplicationBootstrap() {
+    const cutoff = this.generationCutoff();
+    this.logger.log(cutoff
+      ? `Goal brief generation enabled for goals created after ${cutoff.toISOString()}`
+      : 'Goal brief generation disabled');
+  }
+
   @Interval(15_000)
   async generatePending() {
+    if (this.running) return;
+    const createdAfter = this.generationCutoff();
+    if (!createdAfter) return;
     const apiKey = this.config.get<string>('OPENAI_API_KEY');
-    if (this.running || !apiKey || this.config.get<string>('GOAL_BRIEF_AI_ENABLED') !== 'true') return;
-    const cutoff = this.config.get<string>('GOAL_BRIEF_AI_CREATED_AFTER');
-    if (!cutoff || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(cutoff)) return;
-    const createdAfter = new Date(cutoff);
-    if (!Number.isFinite(createdAfter.getTime()) || createdAfter.toISOString() !== cutoff) return;
     this.running = true;
     try {
       const rows = await this.prisma.goal.findMany({

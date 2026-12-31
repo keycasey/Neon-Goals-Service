@@ -14,7 +14,7 @@ const isCanonical = (value) => {
     && /^\d{4}-/.test(value);
 };
 
-function configure(file, mode, now = new Date()) {
+function configure(file, mode, now = new Date(), checkOnly = false) {
   if (!['activate', 'disable'].includes(mode)) throw new Error('Unknown config action');
   const stat = fs.lstatSync(file);
   if (!stat.isFile() || stat.nlink !== 1 || (stat.mode & 0o777) !== 0o600
@@ -47,7 +47,7 @@ function configure(file, mode, now = new Date()) {
   if (!isDeepStrictEqual(parse(updated), expected)) {
     throw new Error('Could not preserve unrelated environment settings');
   }
-  if (isDeepStrictEqual(current, expected)) return { enabled };
+  if (checkOnly || isDeepStrictEqual(current, expected)) return enabled ? { enabled, cutoff } : { enabled };
 
   const scratch = fs.mkdtempSync(path.join(path.dirname(file), '.goal-brief-config-'));
   const candidate = path.join(scratch, 'env');
@@ -76,8 +76,10 @@ function configure(file, mode, now = new Date()) {
 if (require.main === module) {
   try {
     const [, , mode, file] = process.argv;
-    if (!file || process.argv.length !== 4) throw new Error('Expected action and environment path');
-    console.log(JSON.stringify(configure(file, mode)));
+    const checkOnly = process.argv[4] === '--check' && process.argv.length === 5;
+    if (!file || (process.argv.length !== 4 && !checkOnly)) throw new Error('Expected action and environment path');
+    const result = configure(file, mode, new Date(), checkOnly);
+    if (!checkOnly) console.log(JSON.stringify(result));
   } catch {
     // Filesystem or parser errors may contain private paths or input.
     console.error('Goal brief configuration refused; verify file ownership, mode and rollout settings.');

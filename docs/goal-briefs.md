@@ -12,12 +12,19 @@ never changes a goal's update timestamp, requirements, status, or override.
 
 ## Activation
 
-**Off by default.** On the authorized backend, set `GOAL_BRIEF_AI_ENABLED=true`,
-the existing `OPENAI_API_KEY`, and `GOAL_BRIEF_AI_CREATED_AFTER` to the UTC
-activation timestamp (canonical ISO 8601 with milliseconds, e.g.
-`2026-12-30T20:00:00.000Z`). Missing or invalid cutoff prevents calls. Only
-goals created strictly after the cutoff are eligible, even after a source edit.
-Keep the cutoff fixed on routine restarts.
+**Off by default.** For an approved first activation, the release operator may
+set the repository variable `NEON_GOAL_BRIEF_ROLLOUT` to `activate` for an
+eligible main-branch deploy. No additional deployment trigger is installed.
+Unset or `unchanged` leaves the saved settings alone. Set `disable` for a
+guarded deployment that stops paid generation without changing goals or
+saved briefs. Clear the rollout variable after the verified deploy.
+
+The deploy requires the existing `OPENAI_API_KEY` and atomically saves the
+flag and a canonical UTC millisecond cutoff after stopping the old listener.
+Only agent-created goals strictly newer than that cutoff are eligible, even
+if older goals are later edited. Routine deploys and activation retries keep
+the original cutoff. Missing or invalid cutoff prevents provider calls.
+
 This sends the goal title and up to 6,000 characters of description to OpenAI
 (no goal IDs, account records, tools, attachments, or chat history). Basic redaction
 removes common sensitive values; it is not a guarantee against sensitive input.
@@ -25,16 +32,19 @@ The worker processes up to three pending briefs at a time. A failed generation
 leaves the excerpt available until the next source edit. Disable the flag to
 stop model calls without changing any goal or saved brief.
 
-The EC2 CI startup probe explicitly disables generation even if the serving
-environment has it enabled. The config writer in
-`scripts/configure-goal-brief-ai.cjs` is a component for the guarded rollout,
-not an activation command for production operators. It does not acquire the
-deployment lock, check recovery clearance, restart the Service, or verify
-effective runtime settings. Before wiring it, the deployment path must provide
-those controls as one operation, including restarting with the flag off after
-a failed cutover. The writer retains the first cutoff on a repeated activation.
-Disabling retains the cutoff too; re-enabling after that requires deciding what
-to do about records created during the disabled period.
+The startup probe always runs with generation disabled. The serving cutover
+and config update run under the existing deployment lock and recovery hold
+gate. A failed activation health check disables generation on disk and
+attempts to restart the same revision with AI off; the deployment still
+reports failure. If health or shutdown cannot be verified, the release
+operator must reconcile the serving process before retrying. Do not invoke
+the writer outside that control path. Disabling preserves the cutoff; a
+subsequent enable requires review of records created while disabled.
+
+Verify the serving process (not the probe) logs the expected effective
+cutoff and responds on the live health and OAuth metadata endpoints. The
+startup log does not contain goal text or provider credentials. Then verify
+one sanitized new agent-created goal in both UI and MCP.
 
 Existing rows are not inferred to be agent-authored or backfilled by this
 change. If a backfill is approved, identify them from authoritative creation
