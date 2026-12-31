@@ -95,9 +95,9 @@ export class GoalBriefService implements OnApplicationBootstrap {
 
   protected async summarize(client: OpenAI, row: { title: string; description: string }): Promise<GoalBrief | null> {
     const result = await client.chat.completions.create({
-      model: 'gpt-5-nano',
+      model: 'gpt-5.4-nano',
       store: false,
-      reasoning_effort: 'minimal',
+      reasoning_effort: 'none',
       max_completion_tokens: 500,
       response_format: { type: 'json_object' },
       messages: [
