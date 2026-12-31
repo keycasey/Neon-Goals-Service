@@ -128,6 +128,14 @@ test.skipIf(!url)('only the exact serving launcher binds; local consent admits c
     expect(observed).toBe(0);
     expect((await client.claim(scope, input, live))?.id).toBe(task.id);
     expect(dispatched).toBe(1);
+    const observedBeforeReenrollment = observed;
+    await db.goalMcpMember.update({
+      where: { id: member.id }, data: { enrollmentVersion: { increment: 1 } },
+    });
+    expect(await client.canClaim(scope, live)).toBe(false);
+    expect(await client.claim(scope, input, live)).toBeNull();
+    expect(observed).toBe(observedBeforeReenrollment);
+    expect(dispatched).toBe(1);
     await links.revokeClaim(ownerId, { grantId, projectId: project.id, action: 'revoke_project_claim' });
     expect(await client.claim(scope, input, live)).toBeNull();
     expect(dispatched).toBe(1);
