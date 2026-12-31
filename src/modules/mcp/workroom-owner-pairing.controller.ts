@@ -35,11 +35,30 @@ export class WorkroomOwnerPairingController {
     return Object.freeze({ ownerRef, sessionBinding, assertCurrent });
   }
 
+  @Post('start')
+  @Header('Cache-Control','private, no-store')
+  async start(@Req() request: GatedRequest, @Body() body: unknown) {
+    if (!z.strictObject({ action:z.literal('start_owner_pairing') }).safeParse(body).success) throw new NotFoundException();
+    const result = await this.runtime.startOwner(this.proof(request));
+    if (!result) throw new NotFoundException();
+    return result;
+  }
+
   @Post('begin')
   @Header('Cache-Control','private, no-store')
   async begin(@Req() request: GatedRequest, @Body() body: unknown) {
     if (!begin.safeParse(body).success) throw new NotFoundException();
     const result = await this.runtime.beginBrowser(this.proof(request));
+    if (!result) throw new NotFoundException();
+    return result;
+  }
+
+  @Post('confirmation')
+  @Header('Cache-Control','private, no-store')
+  async confirmation(@Req() request: GatedRequest, @Body() body: unknown) {
+    const input = z.strictObject({ transactionId:z.string().uuid() }).safeParse(body);
+    if (!input.success) throw new NotFoundException();
+    const result = await this.runtime.browserConfirmation(input.data.transactionId, this.proof(request));
     if (!result) throw new NotFoundException();
     return result;
   }

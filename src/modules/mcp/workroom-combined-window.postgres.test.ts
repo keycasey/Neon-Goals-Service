@@ -59,6 +59,10 @@ test.skipIf(!url)('Gateway-requested window: Settings without DM and one winner 
     const browser = await host.beginBrowser(proof);
     expect(browser?.transactionId).toBe(id);
     expect(browser?.expiresAt.getTime()).toBe(next.deadlineMs);
+    expect(await host.browserConfirmation(id,proof)).toEqual({confirmed:false});
+    expect(await host.browserConfirmation(randomUUID(),proof)).toBeNull();
+    expect(await host.browserConfirmation(id,{...proof,ownerRef:other})).toBeNull();
+    expect(await host.browserConfirmation(id,{...proof,sessionBinding:'b'.repeat(64)})).toBeNull();
     const discord = { scope, originMessageId:'666666666666666666', interactionId:'777777777777777777',
       originPrivate:false, assertCurrent() {} };
     await host.bindLaunchControl(id,discord.originMessageId);
@@ -67,17 +71,48 @@ test.skipIf(!url)('Gateway-requested window: Settings without DM and one winner 
     await host.recordDiscordPrompt(id,view!.viewId,message,discord);
     expect(await host.acknowledgeDiscord(id,view!.viewId,{...discord,originPrivate:true,
       originMessageId:message,interactionId:'999999999999999999'})).toEqual({confirmed:true});
+    expect(await host.browserConfirmation(id,proof)).toEqual({confirmed:true});
+    expect(await host.browserConfirmation(id,proof)).toEqual({confirmed:true});
+    expect(await staged()).toBe(1);
     witness = next;
     const results = await Promise.all([host.completeBrowser(id,proof),host.completeSettings(id,proof)]);
+    expect(await host.browserConfirmation(id,proof)).toBeNull();
     expect(results.filter(Boolean)).toHaveLength(1);
     expect(await staged()).toBe(2);
     scope.conversationId = '333333333333333335';
     const expired = await open();
     await db.$executeRaw`UPDATE "WorkroomPrivateOwnerPairing" SET "expiresAt"=clock_timestamp()-interval '1 second'
       WHERE id=${expired.transactionId}::uuid`;
+    expect(await host.browserConfirmation(expired.transactionId,proof)).toBeNull();
     witness = expired;
     expect(await host.completeSettings(expired.transactionId,proof)).toBeNull();
     expect(await staged()).toBe(2);
+    scope.conversationId = '333333333333333336';
+    expect(await host.startOwner({...proof,ownerRef:other})).toBeNull();
+    const started = await host.startOwner(proof);
+    expect(started).toBeTruthy();
+    const txid = started!.transactionId;
+    expect(await host.startOwner(proof)).toBeNull();
+    expect(await host.bindLaunchControl(txid,message)).toBeNull();
+    expect(await host.claimOwner({...scope,senderId:message},proof.assertCurrent)).toBeNull();
+    const claims = await Promise.all([host.claimOwner(scope,proof.assertCurrent),host.claimOwner(scope,proof.assertCurrent)]);
+    expect(claims.filter(item=>item?.pending)).toHaveLength(1);
+    const claim = claims.find(item=>item?.pending);
+    if (!claim?.pending) throw new Error('Missing prompt');
+    expect(claim.transactionId).toBe(txid);
+    expect(claim.phrase).toBe(started!.phrase);
+    expect(await host.bindOwnerPrompt(txid,randomUUID(),message,proof.assertCurrent)).toBeNull();
+    expect(await host.bindOwnerPrompt(txid,claim.viewId,message,proof.assertCurrent)).toEqual({ok:true});
+    expect(await host.bindOwnerPrompt(txid,claim.viewId,message,proof.assertCurrent)).toBeNull();
+    const dm = {...discord,originPrivate:true,originMessageId:message};
+    expect(await host.acknowledgeDiscord(txid,claim.viewId,{...dm,scope:{...scope,senderId:message}})).toBeNull();
+    expect(await host.acknowledgeDiscord(undefined,claim.viewId,dm)).toEqual({confirmed:true});
+    expect(await host.acknowledgeDiscord(undefined,claim.viewId,dm)).toBeNull();
+    expect(await host.completeBrowser(txid,{...proof,sessionBinding:'b'.repeat(64)})).toBeNull();
+    expect(await host.browserConfirmation(txid,proof)).toEqual({confirmed:true});
+    expect(await host.completeBrowser(txid,proof)).toEqual({paired:true});
+    expect(await host.completeBrowser(txid,proof)).toBeNull();
+    expect(await staged()).toBe(3);
     expect(await db.goalMcpTeam.count({where:{ownerId:ownerRef}})).toBe(0);
   } finally {
     await db.$executeRaw`DELETE FROM "WorkroomPrivateOwnerComparison" WHERE issuer=${scope.issuer}`;

@@ -5,6 +5,8 @@ import { createWorkroomOwnerPairingHost, workroomPairingScopeSchema } from './wo
 
 const locator = { transactionId: z.string().uuid(), messageId: z.string().regex(/^\d{17,20}$/) };
 const open = z.strictObject({ op: z.literal('request'), scope: workroomPairingScopeSchema });
+const claim = z.strictObject({ op:z.literal('claim'), scope:workroomPairingScopeSchema });
+const prompt = z.strictObject({ op:z.literal('prompt'), ...locator, viewId:z.string().uuid() });
 const bind = z.strictObject({ op: z.literal('bind'), ...locator });
 const check = z.strictObject({ op: z.literal('check'), ...locator });
 
@@ -13,15 +15,34 @@ const check = z.strictObject({ op: z.literal('check'), ...locator });
 export async function serveWorkroomPairingRequestStream(
   socket: Socket,
   host: Pick<ReturnType<typeof createWorkroomOwnerPairingHost>,
-    'openRequestedWindow' | 'bindLaunchControl' | 'readRequestedLaunchBind'>,
+    'openRequestedWindow' | 'bindLaunchControl' | 'readRequestedLaunchBind'> & Partial<Pick<ReturnType<typeof createWorkroomOwnerPairingHost>,
+    'claimOwner' | 'bindOwnerPrompt'>>,
   assertAttested: () => void,
 ) {
   const wire = boundedChannel(socket, 25_000);
   const assertCurrent = () => { assertAttested(); wire.assertOpen(); };
   try {
-    const request = await wire.read(open);
+    const request = await wire.read(z.discriminatedUnion('op',[open,claim]));
     wire.assertNoPendingFrame();
     assertCurrent();
+    if (request.op === 'claim') {
+      if (!host.claimOwner || !host.bindOwnerPrompt) return;
+      const result = await host.claimOwner(request.scope,assertCurrent);
+      if (!result) return;
+      assertCurrent();
+      await wire.write(result);
+      if (result.pending) {
+        const receipt = await wire.read(prompt);
+        wire.assertNoPendingFrame();
+        assertCurrent();
+        if (receipt.transactionId !== result.transactionId || receipt.viewId !== result.viewId) return;
+        if (!(await host.bindOwnerPrompt(receipt.transactionId,receipt.viewId,receipt.messageId,assertCurrent))?.ok) return;
+        assertCurrent();
+        await wire.write({ok:true});
+      }
+      socket.end();
+      return;
+    }
     const intent = await host.openRequestedWindow(request.scope, assertCurrent);
     if (!intent) return;
     assertCurrent();
