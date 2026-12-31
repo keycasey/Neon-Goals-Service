@@ -22,6 +22,8 @@ jobs:
             *) echo "::error::Invalid NEON_WORKER_TARGET"; exit 1 ;;
           esac
       - name: Deploy Service
+        env:
+          GOAL_BRIEF_ROLLOUT: ${{ vars.NEON_GOAL_BRIEF_ROLLOUT }}
         run: |
           export PATH=/home/ec2-user/.bun/bin:$PATH
           cd /var/www/Neon-Goals-Service
@@ -46,10 +48,23 @@ jobs:
             echo "::error::Cannot establish Workroom recovery clearance; deployment stopped"
             exit 1
           fi
+          brief_mode="${GOAL_BRIEF_ROLLOUT:-unchanged}"
+          case "$brief_mode" in
+            unchanged|activate|disable) ;;
+            *) echo "::error::Invalid brief rollout setting"; exit 1 ;;
+          esac
           # Reset any local changes to ensure clean state from CI only
           git reset --hard HEAD
           git clean -fd
           git pull origin main
+          if [ "$brief_mode" != unchanged ]; then
+            # Do not apply a rollout to a different revision if main advanced.
+            if [[ ! "${GITHUB_SHA:-}" =~ ^[a-f0-9]{40}$ ]] ||
+               [ "$(git rev-parse --verify HEAD)" != "$GITHUB_SHA" ]; then
+              echo "::error::Brief rollout requires the exact revision from the deploy event"
+              exit 1
+            fi
+          fi
           bash scripts/ensure-production-secrets.sh .env
           bun install --frozen-lockfile
           bun run prisma:generate
@@ -62,6 +77,7 @@ jobs:
           env PORT=3002 \
             WORKROOM_PAIRING_PROCESS_ROLE=probe \
             WORKROOM_OWNER_PAIRING_ENABLED=false \
+            GOAL_BRIEF_AI_ENABLED=false \
             NODE_ENV=production \
             MCP_ENABLED=true \
             MCP_OAUTH_ENABLED=true \
@@ -86,6 +102,9 @@ jobs:
           fi
           kill "$service_probe_pid"
           wait "$service_probe_pid" || true
+          if [ "$brief_mode" != unchanged ]; then
+            node scripts/configure-goal-brief-ai.cjs "$brief_mode" .env --check
+          fi
           service_state_dir=/home/ec2-user/.neon-goals
           mkdir -p "$service_state_dir"
           service_lock="$service_state_dir/service.lock"
@@ -167,20 +186,58 @@ jobs:
             echo "::error title=Service shutdown failure::Port 3001 is still occupied after stopping the previous release"
             exit 1
           fi
-          RUNNER_TRACKING_ID="" nohup bash scripts/run-service-supervisor.sh 8>&- >/tmp/neon-goals-supervisor.log 2>&1 &
+          launch_service() {
+            RUNNER_TRACKING_ID="" nohup bash scripts/run-service-supervisor.sh 8>&- >/tmp/neon-goals-supervisor.log 2>&1 &
+            supervisor_pid=$!
+          }
+          service_ready() {
+            curl --fail --silent --show-error --max-time 3 --retry 15 --retry-all-errors --retry-delay 2 \
+              http://127.0.0.1:3001/api/.well-known/oauth-protected-resource >/dev/null &&
+              curl --fail --silent --show-error --max-time 3 http://127.0.0.1:3001/api/health >/dev/null
+          }
+          if [ "$brief_mode" != unchanged ]; then
+            if ! node scripts/configure-goal-brief-ai.cjs "$brief_mode" .env; then
+              # No config change was committed; avoid leaving the API stopped.
+              launch_service
+              service_ready || true
+              exit 1
+            fi
+          fi
+          launch_service
+          service_ready || {
+            if [ "$brief_mode" = activate ]; then
+              if ! node scripts/configure-goal-brief-ai.cjs disable .env; then
+                echo "::error::Failed to persist AI-off rollback; operator intervention required"
+                exit 1
+              fi
+              kill -TERM "$supervisor_pid" 2>/dev/null || true
+              for attempt in {1..15}; do
+                kill -0 "$supervisor_pid" 2>/dev/null || break
+                sleep 1
+              done
+              if kill -0 "$supervisor_pid" 2>/dev/null || ss -ltn '( sport = :3001 )' | grep -q LISTEN; then
+                echo "::error::AI disabled on disk but the attempted supervisor did not stop; operator intervention required"
+                exit 1
+              fi
+              launch_service
+              if service_ready; then
+                echo "::error::Brief activation failed; Service recovered with AI disabled"
+              else
+                echo "::error::Brief activation failed; Service health not restored with AI disabled"
+              fi
+              exit 1
+            fi
+            startup_output=$(tail -n 20 "$service_state_dir/service.log" 2>&1 | tr '\n' ';' | sed 's/::/:/g' || true)
+            socket_state=$(ss -ltnp 2>&1 | grep -E '3001|node' | tr '\n' ';' | sed 's/::/:/g' || true)
+            echo "::error title=Service supervisor startup failure::${startup_output:-No service output was available}; ${socket_state:-No Node listener was available}"
+            exit 1
+          }
           if command -v crontab >/dev/null; then
             {
               crontab -l 2>/dev/null | grep -v 'run-service-supervisor.sh' || true
               echo '@reboot RUNNER_TRACKING_ID="" nohup bash /var/www/Neon-Goals-Service/scripts/run-service-supervisor.sh >/tmp/neon-goals-supervisor.log 2>&1 &'
             } | crontab -
           fi
-          curl --fail --silent --show-error --retry 15 --retry-all-errors --retry-delay 2 \
-            http://127.0.0.1:3001/api/.well-known/oauth-protected-resource || {
-            startup_output=$(tail -n 20 "$service_state_dir/service.log" 2>&1 | tr '\n' ';' | sed 's/::/:/g' || true)
-            socket_state=$(ss -ltnp 2>&1 | grep -E '3001|node' | tr '\n' ';' | sed 's/::/:/g' || true)
-            echo "::error title=Service supervisor startup failure::${startup_output:-No service output was available}; ${socket_state:-No Node listener was available}"
-            exit 1
-          }
           bun run plaid:clear-legacy-credentials
       - name: Stage Omarchy Worker
         if: vars.NEON_WORKER_TARGET == 'omarchy'
