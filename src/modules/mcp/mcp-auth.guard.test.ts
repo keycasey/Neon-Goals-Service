@@ -71,7 +71,7 @@ describe('McpAuthGuard', () => {
       headers: { authorization: `Bearer ngat_${'a'.repeat(43)}` },
       body: { method: 'tools/call', params: { name: 'create_goal' } },
     };
-    expect(guard.canActivate(context(request, setHeader))).rejects.toThrow('Missing required scope');
+    await expect(guard.canActivate(context(request, setHeader))).rejects.toThrow('Missing required scope');
     expect(setHeader).toHaveBeenCalledWith(
       'WWW-Authenticate',
       'Bearer resource_metadata="https://goals.example.com/api/.well-known/oauth-protected-resource", error="insufficient_scope", scope="goals:write"',
