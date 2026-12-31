@@ -8,7 +8,7 @@ import {
 import { createHash } from 'node:crypto';
 import { GoalStatus, GoalType, Prisma } from '@prisma/client';
 import { PrismaService } from '../../../config/prisma.service';
-import { GoalActor, TeamGoalAccess, goalScope } from './team-goal-access';
+import { GoalActor, TeamGoalAccess, goalReadScope, goalWriteScope } from './team-goal-access';
 import { mapCanonicalGoal, mapGoalSummary } from './goal-contract.mapper';
 import {
   CreateGoalInput,
@@ -30,7 +30,7 @@ const goalInclude = {
 function includeFor(actor: GoalActor) : Prisma.GoalInclude {
   return typeof actor === 'string' ? goalInclude : {
     ...goalInclude,
-    subgoals: { ...goalInclude.subgoals, where: goalScope(actor) },
+    subgoals: { ...goalInclude.subgoals, where: goalReadScope(actor) },
   };
 }
 
@@ -83,7 +83,7 @@ export class GoalApplicationService {
     },
   ) {
     const limit = Math.min(Math.max(filters.limit ?? 25, 1), 50);
-    const where: Prisma.GoalWhereInput = goalScope(actor);
+    const where: Prisma.GoalWhereInput = goalReadScope(actor);
     if (filters.type) where.type = filters.type;
     if (filters.status) where.status = filters.status;
     if (filters.updatedAfter) where.updatedAt = { gt: new Date(filters.updatedAfter) };
@@ -139,7 +139,7 @@ export class GoalApplicationService {
 
   async getGoal(actor: GoalActor, goalId: string): Promise<GoalResult> {
     const goal = await this.prisma.goal.findFirst({
-      where: { id: goalId, ...goalScope(actor) },
+      where: { id: goalId, ...goalReadScope(actor) },
       include: includeFor(actor),
     });
     if (!goal) throw new NotFoundException('Goal not found');
@@ -492,7 +492,7 @@ export class GoalApplicationService {
   }
 
   private async ownedGoal(tx: Tx, actor: GoalActor, goalId: string) {
-    const goal = await tx.goal.findFirst({ where: { id: goalId, ...goalScope(actor) }, include: includeFor(actor) });
+    const goal = await tx.goal.findFirst({ where: { id: goalId, ...goalWriteScope(actor) }, include: includeFor(actor) });
     if (!goal) throw new NotFoundException('Goal not found');
     return goal as any;
   }
@@ -508,7 +508,7 @@ export class GoalApplicationService {
   private async validateParent(tx: Tx, actor: GoalActor, parentGoalId?: string | null, goalId?: string) {
     if (parentGoalId === undefined || parentGoalId === null) return;
     if (parentGoalId === goalId) throw new BadRequestException('A goal cannot parent itself');
-    const parent = await tx.goal.findFirst({ where: { id: parentGoalId, ...goalScope(actor) } });
+    const parent = await tx.goal.findFirst({ where: { id: parentGoalId, ...goalWriteScope(actor) } });
     if (!parent) throw new NotFoundException('Parent goal not found');
     if (parent.type !== 'group') throw new BadRequestException('Parent goal must be a group goal');
     let ancestor = parent;
@@ -517,7 +517,7 @@ export class GoalApplicationService {
         throw new BadRequestException('A goal cannot be moved beneath one of its descendants');
       }
       const next = await tx.goal.findFirst({
-        where: { id: ancestor.parentGoalId, ...(typeof actor === 'string' ? goalScope(actor) : { userId: actor.userId, mcpTeamId: actor.teamId }) },
+        where: { id: ancestor.parentGoalId, ...goalReadScope(actor) },
       });
       if (!next) {
         if (typeof actor !== 'string') throw new BadRequestException('Parent hierarchy crosses teams');
@@ -537,7 +537,7 @@ export class GoalApplicationService {
     expected: string | undefined,
     data: Record<string, unknown>,
   ) {
-    const where: Prisma.GoalWhereInput = { id: goal.id, ...goalScope(actor) };
+    const where: Prisma.GoalWhereInput = { id: goal.id, ...goalWriteScope(actor) };
     if (expected) where.updatedAt = new Date(expected);
     const updated = await tx.goal.updateMany({
       where,
@@ -568,8 +568,9 @@ export class GoalApplicationService {
   private mapScoped(goal: any, actor: GoalActor) {
     if (typeof actor === 'string') return mapCanonicalGoal(goal);
     const parent = goal.parentGoal;
-    const parentVisible = parent && parent.userId === actor.userId && parent.mcpTeamId === actor.teamId
-      && (actor.role === 'orchestrator' || !parent.mcpAssigneeId || parent.mcpAssigneeId === actor.memberId);
+    const parentVisible = parent && parent.userId === actor.userId &&
+      (parent.mcpTeamId === actor.teamId || (actor.readOwnerGoals && parent.mcpTeamId === null &&
+        parent.mcpAssigneeId === null && parent.mcpSharingVersion === 0));
     return { ...mapCanonicalGoal(parentVisible ? goal : { ...goal, parentGoal: null, parentGoalId: null }),
       assignedMemberId: goal.mcpAssigneeId ?? null };
   }

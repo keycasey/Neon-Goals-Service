@@ -1,3 +1,4 @@
+import { Throttle } from '@nestjs/throttler';
 import { Controller, Get, Post, Req, Res, UseGuards } from '@nestjs/common';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { Request, Response } from 'express';
@@ -10,6 +11,7 @@ export class McpController {
   constructor(private readonly factory: McpServerFactory) {}
 
   @Post()
+  @Throttle({ default: { limit: 3000, ttl: 60000, blockDuration: 0 } })
   async post(@Req() request: McpRequest, @Res() response: Response) {
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
     const server = this.factory.create(request.mcpPrincipal!);

@@ -6,11 +6,22 @@ export type TeamGoalAccess = {
   teamId: string;
   memberId: string;
   role: GoalMcpRole;
+  readOwnerGoals?: true;
 };
 
 export type GoalActor = string | TeamGoalAccess;
 
-export function goalScope(actor: GoalActor): Prisma.GoalWhereInput {
+/** Team visibility is not permission to mutate a visible row. */
+export function goalReadScope(actor: GoalActor): Prisma.GoalWhereInput {
+  if (typeof actor === 'string') return { userId: actor };
+  if (!actor.readOwnerGoals) return { userId: actor.userId, mcpTeamId: actor.teamId };
+  return { userId: actor.userId, OR: [
+    { mcpTeamId: actor.teamId },
+    { mcpTeamId: null, mcpAssigneeId: null, mcpSharingVersion: 0 },
+  ] };
+}
+
+export function goalWriteScope(actor: GoalActor): Prisma.GoalWhereInput {
   if (typeof actor === 'string') return { userId: actor };
   return {
     userId: actor.userId,

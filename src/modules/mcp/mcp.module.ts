@@ -1,3 +1,5 @@
+import { teamConnectorHost } from './team-connector-host';
+import { TEAM_CONNECTOR_HOST } from './team-connector-reviews';
 import { WorkroomOwnerPairingController } from './workroom-owner-pairing.controller';
 import { WorkroomOwnerPairingRuntime } from './workroom-owner-pairing.runtime';
 import { WorkroomAgentReadsController } from '../workroom/workroom-agent-reads.controller';
@@ -20,6 +22,7 @@ import { TodosModule } from '../todos/todos.module';
   imports: [GoalsModule, AuthModule, WishlistModule, TodosModule],
   controllers: [McpController, McpOAuthController, TeamAccessController, ProjectLinksController, WorkroomAgentReadsController, WorkroomOwnerPilotController, WorkroomOwnerPairingController],
   providers: [McpAuthGuard, McpServerFactory, WorkroomOwnerPairingRuntime,
+    { provide: TEAM_CONNECTOR_HOST, inject: [ConfigService], useFactory: teamConnectorHost },
     { provide: TEAM_CANDIDATES, inject: [ConfigService], useFactory: ombCandidates },
   ],
 })

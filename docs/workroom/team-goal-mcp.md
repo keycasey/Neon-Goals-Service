@@ -60,7 +60,7 @@ rather than replaying blindly.
   that same scope. This is a read filter only: moving a goal into Backlog
   remains an owner API operation. The filter does not assign or start work.
 - Goal edits, status changes, task adds/edits/removal, and parent linking use
-  the same team boundary. A worker can see and edit assigned-to-self and
+  the same team boundary. A worker can read all Goals in that team but edit assigned-to-self and
   unassigned goals only; an orchestrator can see and edit any goal in that team.
 - `assign_goal`: workers may claim for themselves or release their own assignment.
   Orchestrators may assign to any active member of that team or clear assignment.
@@ -258,3 +258,28 @@ are not team memberships. Revocation does not terminate an existing OMB lease.
 Test with a disposable migrated PostgreSQL database and the repository Bun
 version: project-member-removal.postgres.test.ts covers sibling isolation,
 rejoining, stale claim approval and concurrent approval/removal.
+
+### Owner-linked visibility and MCP traffic (candidate)
+For an expressly approved owner team only, MCP_OWNER_READ_TEAM_ID must match
+the authenticated active membership team. Unset retains team-only access.
+Lists, details, parents and children then include that owner's never-shared,
+unassigned Goals. Explicit unsharing (nonzero sharing version), another team's
+Goals and another owner's Goals remain excluded. Write scope is unchanged.
+Do not recreate existing personal Goals to enable team access.
+
+POST /api/mcp uses an aggregate emergency ceiling of 3000/minute per IP
+and 600/minute per verified team member or personal/OAuth grant. Authentication
+and scope failures return 429 above ten/minute per IP; the failure check runs
+after authentication. No change to OAuth or unrelated route limits.
+Local: the existing mcp-auth.guard.test.ts:75 unawaited header assertion fails
+on both the original and updated guard. Awaited POST denial verified 403 with
+the expected insufficient_scope challenge. This is not live evidence.
+
+### Guild roster
+Only a trusted host calls reconcileGuildRoster. Supply the independently verified
+GitHub owner, fixed team, guild and bot account, excluded ancestry and exact
+orchestrator conversations separately from fresh public Discord observations.
+Use a single observation on discovery or a deduplicated inventory for backfill.
+An existing revocation or role mismatch is reported, never repaired implicitly.
+Membership does not issue credentials. Set MCP_TEAM_GUILD_ID for the protected
+connector; owner, delivery and activation checks remain independent.
