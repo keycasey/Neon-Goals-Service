@@ -25,6 +25,17 @@ The worker processes up to three pending briefs at a time. A failed generation
 leaves the excerpt available until the next source edit. Disable the flag to
 stop model calls without changing any goal or saved brief.
 
+The EC2 CI startup probe explicitly disables generation even if the serving
+environment has it enabled. The config writer in
+`scripts/configure-goal-brief-ai.cjs` is a component for the guarded rollout,
+not an activation command for production operators. It does not acquire the
+deployment lock, check recovery clearance, restart the Service, or verify
+effective runtime settings. Before wiring it, the deployment path must provide
+those controls as one operation, including restarting with the flag off after
+a failed cutover. The writer retains the first cutoff on a repeated activation.
+Disabling retains the cutoff too; re-enabling after that requires deciding what
+to do about records created during the disabled period.
+
 Existing rows are not inferred to be agent-authored or backfilled by this
 change. If a backfill is approved, identify them from authoritative creation
 receipts and validate ownership and source before queueing. Do not guess from
