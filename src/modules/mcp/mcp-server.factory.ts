@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod/v4';
 import { GoalApplicationService } from '../goals/application/goal-application.service';
-import { publicGoalStatuses } from '../goals/application/goal-contract.types';
+import { editableGoalStatuses, publicGoalStatuses } from '../goals/application/goal-contract.types';
 import { McpPrincipal } from './mcp-auth.guard';
 import { WishlistService } from '../wishlist/wishlist.service';
 import { TodosService } from '../todos/todos.service';
@@ -258,10 +258,10 @@ export class McpServerFactory {
 
       server.registerTool('set_goal_status', {
         title: 'Set goal status',
-        description: 'Set a goal to active, completed, or archived. Archiving is reversible.',
+        description: 'Set a goal to active, ready_to_review, completed, or archived. Archiving is reversible.',
         inputSchema: z.object({
           goalId: id,
-          status: z.enum(['active', 'completed', 'archived']),
+          status: z.enum(editableGoalStatuses),
           clientRequestId: id,
           expectedUpdatedAt: dateTime.optional(),
         }).strict(),
