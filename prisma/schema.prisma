@@ -973,6 +973,7 @@ model GoalMcpTeam {
   @@unique([id, ownerId])
 }
 model GoalMcpMember {
+  discordDisplay    Json?
   id                String         @id @default(cuid())
   teamId            String
   issuer            String

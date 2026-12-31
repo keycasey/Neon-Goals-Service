@@ -1,3 +1,4 @@
+import { displayProfiles } from './discord-display';
 import { BadRequestException, ConflictException } from '@nestjs/common';
 import { z } from 'zod';
 import { Body, NotFoundException, Post, Controller, Get, Header, Inject, Optional, UnauthorizedException, UseGuards } from '@nestjs/common';
@@ -117,14 +118,15 @@ export class TeamAccessController {
     const members = await this.db.goalMcpMember.findMany({
       where: { team: { ownerId, owner: { isDemo: false } }, revokedAt: null,
         issuer: { startsWith: 'discord:' } },
-      select: { teamId: true, issuer: true, subject: true, role: true },
+      select: { teamId: true, issuer: true, subject: true, role: true, enrollmentVersion: true, discordDisplay: true },
       orderBy: [{ role: 'asc' }, { subject: 'asc' }],
     });
-    return members.flatMap(({ teamId, issuer, subject, role }) => {
+    return members.flatMap(({ teamId, issuer, subject, role, enrollmentVersion, discordDisplay }) => {
       const guildId = /^discord:([1-9][0-9]{16,19}):default$/.exec(issuer)?.[1];
       if (!guildId || teamId !== 'guild_' + guildId || !/^[1-9][0-9]{16,19}$/.test(subject)
           || (role !== 'worker' && role !== 'orchestrator')) return [];
-      return [{ guildId, conversationId: subject, role }];
+      const profiles = displayProfiles(discordDisplay, guildId, subject, enrollmentVersion);
+      return [{ guildId, conversationId: subject, role, ...(profiles.length ? { profiles } : {}) }];
     });
   }
 
