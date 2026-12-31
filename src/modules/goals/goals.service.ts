@@ -86,10 +86,12 @@ export class GoalsService {
     return goal;
   }
 
-  async createItemGoal(userId: string, data: any) {
+  async createItemGoal(userId: string, data: any, agentCreated = false) {
     const goal = await this.prisma.goal.create({
       data: {
         type: GoalType.item,
+        agentCreated,
+        briefPending: agentCreated,
         title: data.title,
         description: data.description || `Looking for: ${data.title}`,
         status: data.status || GoalStatus.active,
@@ -128,10 +130,12 @@ export class GoalsService {
     return this.findOne(goal.id, userId);
   }
 
-  async createFinanceGoal(userId: string, data: any) {
+  async createFinanceGoal(userId: string, data: any, agentCreated = false) {
     const goal = await this.prisma.goal.create({
       data: {
         type: GoalType.finance,
+        agentCreated,
+        briefPending: agentCreated,
         title: data.title,
         description: data.description,
         status: data.status || GoalStatus.active,
@@ -156,10 +160,12 @@ export class GoalsService {
     return this.findOne(goal.id, userId);
   }
 
-  async createActionGoal(userId: string, data: any) {
+  async createActionGoal(userId: string, data: any, agentCreated = false) {
     const goal = await this.prisma.goal.create({
       data: {
         type: GoalType.action,
+        agentCreated,
+        briefPending: agentCreated,
         title: data.title,
         description: data.description,
         status: data.status || GoalStatus.active,
@@ -190,10 +196,12 @@ export class GoalsService {
     return this.findOne(goal.id, userId);
   }
 
-  async createGroupGoal(userId: string, data: any) {
+  async createGroupGoal(userId: string, data: any, agentCreated = false) {
     const goal = await this.prisma.goal.create({
       data: {
         type: GoalType.group,
+        agentCreated,
+        briefPending: agentCreated,
         title: data.title,
         description: data.description,
         status: data.status || GoalStatus.active,
