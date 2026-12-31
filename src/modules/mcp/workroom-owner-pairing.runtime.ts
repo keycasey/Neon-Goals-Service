@@ -26,7 +26,7 @@ export class WorkroomOwnerPairingRuntime implements OnModuleInit, OnModuleDestro
   #listener?: Listener;
   #operator?: Awaited<ReturnType<typeof startWorkroomPairingOperator>>;
   #serving?:PairingServingConfig;
-  #withdraw?: () => void;
+  #withdraw?: ReturnType<typeof armRequestAdmission>;
   #requestStream?: Socket;
 
   constructor(private readonly db: PrismaService, private readonly config: ConfigService) {}
@@ -181,8 +181,22 @@ export class WorkroomOwnerPairingRuntime implements OnModuleInit, OnModuleDestro
     return this.#core?.completeSettings(id,{...proof,confirmation}) ?? null;
   }
 
+  startOwner(proof: BrowserProof) {
+    const admission = this.#withdraw;
+    if (!this.#serving?.requestAdmission || !admission || !this.scope()) return null;
+    return this.#core?.startOwner({ ...proof, assertCurrent: () => {
+      if (this.#withdraw !== admission) throw new Error('Pairing unavailable');
+      admission.assertAwaitingRequest();
+      proof.assertCurrent();
+    } }) ?? null;
+  }
+
   beginBrowser(...args: Parameters<Core['beginBrowser']>) {
     return this.#core?.beginBrowser(...args) ?? null;
+  }
+
+  browserConfirmation(...args: Parameters<Core['browserConfirmation']>) {
+    return this.#core?.browserConfirmation(...args) ?? null;
   }
 
   completeBrowser(...args: Parameters<Core['completeBrowser']>) {

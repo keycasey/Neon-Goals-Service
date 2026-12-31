@@ -66,5 +66,10 @@ export function armRequestAdmission(file:string, digest:string,
     socket?.destroy();
   }
   watcher.once('error',close);
-  return close;
+  return Object.assign(close, {
+    assertAwaitingRequest() {
+      if (closed || claimed) deny();
+      policy();
+    },
+  });
 }

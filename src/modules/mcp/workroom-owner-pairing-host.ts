@@ -187,6 +187,67 @@ export function createWorkroomOwnerPairingHost(options: {
         return row.expiresAt.getTime();
       });
     },
+    // A reserved view equal to the transaction ID identifies an unclaimed
+    // browser start. It is never accepted as a DM view. Legacy views require
+    // a launch message and prepare interaction, neither of which we synthesize.
+    startOwner(proof: BrowserProof) {
+      return safe(async tx => {
+        const scope = policy();
+        if (!options.isExpectedOwner) throw new Error('Pairing unavailable');
+        await assertBrowser(tx, proof);
+        const [prior] = await tx.$queryRaw<{id:string}[]>`
+          SELECT id FROM "WorkroomPrivateOwnerPairing"
+          WHERE "scope" = ${JSON.stringify(scope)}::jsonb AND "expiresAt" > clock_timestamp()
+          LIMIT 1 FOR UPDATE`;
+        if (prior) throw new Error('Pairing unavailable');
+        const {transactionId} = await insertWindow(tx, scope, 120);
+        const phrase = randomBytes(8).toString('hex').match(/.{4}/g)!.join('-');
+        await tx.$executeRaw`UPDATE "WorkroomPrivateOwnerPairing"
+          SET "ownerRef"=${proof.ownerRef}, "browserBinding"=${proof.sessionBinding},
+              "phrase"=${phrase}, "viewId"=id WHERE id=${transactionId}::uuid`;
+        const row = await active(tx, transactionId);
+        proof.assertCurrent();
+        return display(row);
+      });
+    },
+    claimOwner(scope: Scope, current: () => void) {
+      return safe(async tx => {
+        current();
+        assertPolicyCurrent(scope);
+        const [row] = await tx.$queryRaw<Row[]>`SELECT * FROM "WorkroomPrivateOwnerPairing"
+          WHERE "endedAt" IS NULL AND "expiresAt" > clock_timestamp() AND "viewId"=id
+          AND "launchMessageId" IS NULL AND "prepareInteractionId" IS NULL AND "privateMessageId" IS NULL
+          FOR UPDATE`;
+        current();
+        assertPolicyCurrent(scope);
+        if (!row) return {pending:false} as const;
+        if (!row.ownerRef || !row.browserBinding || !row.phrase || !options.isExpectedOwner
+          || !sameScope(scope,row.scope) || !options.isExpectedOwner({ownerRef:row.ownerRef,
+            sessionBinding:row.browserBinding,assertCurrent:current})) throw new Error('Pairing unavailable');
+        const viewId = randomUUID();
+        if (viewId === row.id) throw new Error('Pairing unavailable');
+        await tx.$executeRaw`UPDATE "WorkroomPrivateOwnerPairing" SET "viewId"=${viewId}::uuid WHERE id=${row.id}::uuid`;
+        await assertTime(tx,row);
+        current();
+        assertPolicyCurrent(scope);
+        return {pending:true, transactionId:row.id, viewId, phrase:row.phrase, expiresAt:row.expiresAt.getTime()} as const;
+      });
+    },
+    bindOwnerPrompt(transactionId:string, viewId:string, messageId:string, current:()=>void) {
+      return safe(async tx => {
+        current();
+        const row = await active(tx,transactionId);
+        if (!row.ownerRef || !row.phrase || row.viewId !== viewId || viewId === transactionId ||
+          row.launchMessageId || row.prepareInteractionId || row.privateMessageId ||
+          !snowflake.safeParse(messageId).success) throw new Error('Pairing unavailable');
+        await tx.$executeRaw`UPDATE "WorkroomPrivateOwnerPairing" SET "privateMessageId"=${messageId}
+          WHERE id=${transactionId}::uuid`;
+        await assertTime(tx,row);
+        assertPolicyCurrent(row.scope);
+        current();
+        return {ok:true};
+      });
+    },
     beginBrowser(proof: BrowserProof) {
       return safe(async tx => {
         const row = await active(tx);
@@ -207,7 +268,7 @@ export function createWorkroomOwnerPairingHost(options: {
       return safe(async tx => {
         assertCurrent?.();
         const row = await active(tx, transactionId);
-        if (!snowflake.safeParse(launchMessageId).success || row.launchMessageId) throw new Error('Pairing unavailable');
+        if (!snowflake.safeParse(launchMessageId).success || row.launchMessageId || row.viewId) throw new Error('Pairing unavailable');
         await tx.$executeRaw`UPDATE "WorkroomPrivateOwnerPairing" SET "launchMessageId" = ${launchMessageId}
           WHERE "id" = ${row.id}::uuid`;
         if (assertCurrent) {
@@ -261,6 +322,26 @@ export function createWorkroomOwnerPairingHost(options: {
         assertPolicyCurrent(row.scope);
         proof.assertCurrent();
         return { confirmed: true };
+      });
+    },
+    browserConfirmation(transactionId: string, proof: BrowserProof) {
+      return safe(async tx => {
+        if (!windowId.safeParse(transactionId).success) throw new Error('Pairing unavailable');
+        const [row] = await tx.$queryRaw<Row[]>`
+          SELECT * FROM "WorkroomPrivateOwnerPairing"
+          WHERE "id" = ${transactionId}::uuid AND "endedAt" IS NULL AND "expiresAt" > clock_timestamp()`;
+        if (!row || !row.ownerRef || !row.phrase) throw new Error('Pairing unavailable');
+        await assertBrowser(tx, proof, row);
+        assertPolicyCurrent(row.scope);
+        const confirmed = !!(row.viewId && row.privateMessageId && row.discordReceipt && row.confirmedAt
+          && await options.verifyDiscordReceipt({
+            transactionId: row.id, viewId: row.viewId, scope: row.scope, privateMessageId: row.privateMessageId,
+            interactionId: row.discordReceipt, confirmedAt: row.confirmedAt,
+          }));
+        await assertTime(tx, row);
+        assertPolicyCurrent(row.scope);
+        proof.assertCurrent();
+        return { confirmed };
       });
     },
     completeBrowser(transactionId: string, proof: BrowserProof) {
