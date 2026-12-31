@@ -57,6 +57,14 @@ jobs:
           git reset --hard HEAD
           git clean -fd
           git pull origin main
+          if [ "$brief_mode" != unchanged ]; then
+            # Do not apply a rollout to a different revision if main advanced.
+            if [[ ! "${GITHUB_SHA:-}" =~ ^[a-f0-9]{40}$ ]] ||
+               [ "$(git rev-parse --verify HEAD)" != "$GITHUB_SHA" ]; then
+              echo "::error::Brief rollout requires the exact revision from the deploy event"
+              exit 1
+            fi
+          fi
           bash scripts/ensure-production-secrets.sh .env
           bun install --frozen-lockfile
           bun run prisma:generate
