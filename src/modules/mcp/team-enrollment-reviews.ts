@@ -68,6 +68,11 @@ export class EnrollmentReviews {
   }
 
   async confirm(db: PrismaClient, lookup: CandidateLookup, ownerId: string, body: unknown) {
+    const { role } = await this.confirmBound(db, lookup, ownerId, body);
+    return { enrolled: true, role };
+  }
+
+  async confirmBound(db: PrismaClient, lookup: CandidateLookup, ownerId: string, body: unknown) {
     const input = decision.safeParse(body);
     if (!input.success) throw new BadRequestException('Explicit enrollment decision required');
     const { reviewId, role } = input.data;
@@ -98,7 +103,7 @@ export class EnrollmentReviews {
     });
     try {
       const member = await provisioner.enrollMember(reviewId);
-      return { enrolled: true, role: member.role };
+      return { role: member.role, memberId: member.id, enrollmentVersion: member.enrollmentVersion };
     } catch (error) {
       if (error instanceof TeamGrantProvisioningError) throw stale();
       throw error;

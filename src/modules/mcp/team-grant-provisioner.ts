@@ -44,6 +44,9 @@ type TrustedAdapters<Proof> = {
   // Authoritative, independently verified enrollments only. Preserve ambiguity:
   // return all matches, not the first one or a display-name/roster fallback.
   resolveEnrollments: (binding: Binding) => Promise<readonly Enrollment[]>;
+  // Optional host reservation. Database uniqueness prevents a second issuance
+  // for this generation even after interrupted or uncertain delivery.
+  reservedGrantId?: string;
   // Durable, private, acknowledged write for this bound connector; never log token.
   putSecret: (destination: Binding & Readonly<{ grantId: string }>, token: string) => Promise<void>;
 };
@@ -181,12 +184,17 @@ export function createTeamGrantProvisioner<Proof>(
         throw new TeamGrantProvisioningError('not_authorized');
       }
       const expiresAt = new Date(expiration);
+      const reserved = adapters.reservedGrantId;
+      if (reserved !== undefined && !/^tg_[0-9a-f]{64}$/.test(reserved)) {
+        throw new TeamGrantProvisioningError('not_authorized');
+      }
       const token = `ngteam_${randomBytes(32).toString('base64url')}`;
       // A crash, ambiguous sink write or rejected activation leaves an expired,
       // unusable row even if the sink already received the token.
       const { id: grantId } = await db.goalMcpGrant.create({
         select: { id: true },
         data: {
+          ...(reserved === undefined ? {} : { id: reserved }),
           memberId: member.id, membershipVersion: member.enrollmentVersion,
           tokenHash: hashMcpToken(token), scopes: [scope], expiresAt: INACTIVE,
         },

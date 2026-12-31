@@ -10,6 +10,8 @@ type Candidate = Readonly<{
   subject: string;
   validUntil: Date;
   profile?: ApprovedProfile;
+  // Only supplied by the protected team host, not the OMB roster.
+  authorizedRole?: 'worker' | 'orchestrator';
 }>;
 
 // Supplied by the trusted webhook profile source, never by an agent or a browser.

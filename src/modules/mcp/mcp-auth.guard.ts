@@ -6,6 +6,7 @@ import {
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
+import { ThrottlerException, ThrottlerStorageService } from '@nestjs/throttler';
 import { ConfigService } from '@nestjs/config';
 import { createHash } from 'node:crypto';
 import { Request } from 'express';
@@ -33,7 +34,39 @@ export class McpAuthGuard implements CanActivate {
     private readonly oauth: McpOAuthService,
   ) {}
 
+  private readonly traffic = new ThrottlerStorageService();
+
+  onModuleDestroy() {
+    this.traffic.onApplicationShutdown();
+  }
+
   async canActivate(context: ExecutionContext): Promise<boolean> {
+    const req = context.switchToHttp().getRequest<McpRequest>();
+    if (req.method !== 'POST') return this.authenticate(context);
+    try {
+      await this.authenticate(context);
+    } catch (error) {
+      if (error instanceof UnauthorizedException || error instanceof ForbiddenException) {
+        await this.checkTraffic(context, ['denied', req.ip], 10);
+      }
+      throw error;
+    }
+    const principal = req.mcpPrincipal!;
+    const team = principal.teamAccess;
+    await this.checkTraffic(context, team ? ['member', team.teamId, team.memberId]
+      : ['grant', principal.userId, principal.grantId], 600);
+    return true;
+  }
+
+  private async checkTraffic(context: ExecutionContext, key: unknown[], limit: number) {
+    const result = await this.traffic.increment(JSON.stringify(key), 60_000, limit, 60_000, 'mcp');
+    if (result.isBlocked) {
+      context.switchToHttp().getResponse().setHeader('Retry-After', String(result.timeToBlockExpire));
+      throw new ThrottlerException();
+    }
+  }
+
+  private async authenticate(context: ExecutionContext): Promise<boolean> {
     if (!mcpFeatureEnabled(this.config, 'MCP_ENABLED')) {
       throw new NotFoundException();
     }
@@ -73,7 +106,8 @@ export class McpAuthGuard implements CanActivate {
           userId: member.team.ownerId,
           grantId: grant.id,
           scopes: grant.scopes,
-          teamAccess: { userId: member.team.ownerId, teamId: member.teamId, memberId: member.id, role: member.role },
+          teamAccess: { userId: member.team.ownerId, teamId: member.teamId, memberId: member.id, role: member.role,
+            ...(this.config.get('MCP_OWNER_READ_TEAM_ID') === member.teamId && { readOwnerGoals: true }) },
         };
       }
     }

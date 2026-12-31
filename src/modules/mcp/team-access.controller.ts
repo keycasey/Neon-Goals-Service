@@ -1,3 +1,5 @@
+import { BadRequestException, ConflictException } from '@nestjs/common';
+import { z } from 'zod';
 import { Body, NotFoundException, Post, Controller, Get, Header, Inject, Optional, UnauthorizedException, UseGuards } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
@@ -7,6 +9,7 @@ import { mcpFeatureEnabled } from './mcp-oauth.service';
 
 import { previewTeamEnrollment, type CandidateLookup } from './team-enrollment-preview';
 
+import { TeamConnectorReviews, TEAM_CONNECTOR_HOST, type TeamConnectorHost } from './team-connector-reviews';
 import { EnrollmentReviews } from './team-enrollment-reviews';
 
 export const TEAM_CANDIDATES = Symbol('TEAM_CANDIDATES');
@@ -19,7 +22,92 @@ export class TeamAccessController {
     private readonly config: ConfigService,
     @Optional() @Inject(TEAM_CANDIDATES) private readonly lookup?: CandidateLookup,
     @Optional() @Inject(EnrollmentReviews) private readonly reviews?: EnrollmentReviews,
+    @Optional() @Inject(TEAM_CONNECTOR_HOST) private readonly host?: TeamConnectorHost,
   ) {}
+
+  private readonly connections = new TeamConnectorReviews();
+
+  private connector(ownerId: string) {
+    if (!ownerId) throw new UnauthorizedException();
+    if (!this.lookup || !this.host || !mcpFeatureEnabled(this.config, 'MCP_ENABLED') ||
+        this.config.get('MCP_TEAM_GRANTS_ENABLED') !== 'true' ||
+        this.config.get('MCP_TEAM_CONNECTOR_ENABLED') !== 'true' ||
+        this.config.get('WORKROOM_OWNER_PAIRING_ENABLED') === 'true' ||
+        this.config.get('WORKROOM_OWNER_PILOT_SETUP_ENABLED') === 'true' ||
+        !this.host.available()) throw new NotFoundException();
+    return this.host;
+  }
+
+  @Post('connector/team')
+  @Header('Cache-Control', 'private, no-store')
+  async prepareConnectorTeam(@CurrentUser('userId') ownerId: string, @Body() body: unknown) {
+    const host = this.connector(ownerId);
+    if (!z.strictObject({ action: z.literal('prepare_team') }).safeParse(body).success) {
+      throw new BadRequestException('Explicit team setup required');
+    }
+    return this.db.$transaction(async tx => {
+      // Serialize with other setup requests, including the separate pilot path.
+      const rows = await tx.$queryRaw<{ githubId: string | null }[]>`
+        SELECT "githubId" FROM "User" WHERE id=${ownerId} AND NOT "isDemo" FOR UPDATE`;
+      const githubId = rows[0]?.githubId;
+      const verify = () => {
+        if (!githubId || this.connector(ownerId) !== host ||
+            host.matchesOwner?.(ownerId, githubId) !== true) throw new NotFoundException();
+      };
+      verify();
+      const teams = await tx.goalMcpTeam.findMany({ where: { ownerId }, take: 2, select: { id: true } });
+      if (teams.length > 1) throw new ConflictException('Team selection is ambiguous');
+      const team = teams[0] ?? await tx.goalMcpTeam.create({ data: { ownerId }, select: { id: true } });
+      verify();
+      return { teamId: team.id };
+    }, { isolationLevel: 'ReadCommitted' });
+  }
+
+  private async verifiedHost(ownerId: string) {
+    const host = this.connector(ownerId);
+    const row = await this.db.user.findFirst({
+      where: { id: ownerId, isDemo: false }, select: { githubId: true },
+    });
+    if (!row?.githubId || host.matchesOwner?.(ownerId, row.githubId) !== true) throw new NotFoundException();
+    return host;
+  }
+
+  @Post('connector/preview')
+  @Header('Cache-Control', 'private, no-store')
+  async connectionPreview(@CurrentUser('userId') ownerId: string) {
+    const host = await this.verifiedHost(ownerId);
+    const reserved = host.reservedGrantId?.(ownerId);
+    const rows = await this.connections.preview(this.db, this.connectionSource(host), ownerId, reserved);
+    if (reserved !== host.reservedGrantId?.(ownerId)) throw new ConflictException('Connection review expired');
+    return rows;
+  }
+
+  private connectionSource(host: TeamConnectorHost): CandidateLookup {
+    if (host.candidates) return host.candidates;
+    // A generation-bound host must never fall back to the legacy roster.
+    if (host.reservedGrantId || !this.lookup) throw new NotFoundException();
+    return this.lookup;
+  }
+
+  @Post('connector/confirm')
+  @Header('Cache-Control', 'private, no-store')
+  async connect(@CurrentUser('userId') ownerId: string, @Body() body: unknown) {
+    const host = await this.verifiedHost(ownerId);
+    const lookup: CandidateLookup = async (id, team) => {
+      await this.verifiedHost(ownerId);
+      return this.connectionSource(host)(id, team);
+    };
+    return this.connections.connect(this.db, lookup, ownerId, body, {
+      available: () => this.connector(ownerId) === host,
+      reservedGrantId: host.reservedGrantId?.bind(host),
+      deliver: async (route, token) => {
+        await this.verifiedHost(ownerId);
+        const receipt = await host.deliver(route, token);
+        await this.verifiedHost(ownerId);
+        return receipt;
+      },
+    });
+  }
 
   @Get('members')
   @Header('Cache-Control', 'private, no-store')
