@@ -1,6 +1,7 @@
-import { describe, expect, it, mock } from 'bun:test';
+import { describe, expect, it, mock, spyOn } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { McpOAuthService } from './mcp-oauth.service';
+import { Logger } from '@nestjs/common';
+import { McpOAuthService, hashOAuthSecret } from './mcp-oauth.service';
 import { oauthPage } from './mcp-oauth.controller';
 
 function inMemoryPrisma() {
@@ -208,6 +209,49 @@ describe('McpOAuthService', () => {
       resource: 'https://goals.example.com/api/mcp',
     })).rejects.toThrow('revoked');
 
+  });
+
+  it('logs bounded access and refresh rejection reasons without credential or request data', async () => {
+    const { service, tokens } = serviceFixture();
+    const access = 'ngat_private-fixture';
+    const refresh = 'ngrt_private-fixture';
+    const clientId = 'private-client-fixture';
+    const resource = service.resource;
+    const row = {
+      id: 'private-connection-fixture', userId: 'private-account-fixture',
+      accessTokenHash: hashOAuthSecret(access), refreshTokenHash: hashOAuthSecret(refresh),
+      revokedAt: null as Date | null, accessExpiresAt: new Date(Date.now() + 60_000),
+      refreshExpiresAt: null as Date | null, resource, clientId, scopes: ['goals:read'],
+    };
+    tokens.push(row);
+    const warn = spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+    try {
+      expect(await service.resolveAccessToken('ngat_unknown-private-fixture')).toBeNull();
+      row.accessExpiresAt = new Date(0);
+      expect(await service.resolveAccessToken(access)).toBeNull();
+      row.accessExpiresAt = new Date(Date.now() + 60_000);
+      row.revokedAt = new Date();
+      expect(await service.resolveAccessToken(access)).toBeNull();
+      const refreshRequest = { grant_type: 'refresh_token', refresh_token: refresh, client_id: clientId, resource };
+      await expect(service.exchangeToken(refreshRequest)).rejects.toThrow('Refresh token is invalid, expired, or revoked');
+      row.revokedAt = null;
+      row.refreshExpiresAt = new Date(0);
+      await expect(service.exchangeToken(refreshRequest)).rejects.toThrow('Refresh token is invalid, expired, or revoked');
+      row.refreshExpiresAt = null;
+      await expect(service.exchangeToken({ ...refreshRequest, client_id: 'other-private-client' })).rejects.toThrow('Refresh token is invalid, expired, or revoked');
+      await expect(service.exchangeToken({ ...refreshRequest, resource: 'https://private-resource.example/mcp' })).rejects.toThrow('Refresh token is invalid, expired, or revoked');
+      expect(warn.mock.calls).toEqual([
+        ['mcp_auth_rejected stage=access credential=oauth reason=token_not_found'],
+        ['mcp_auth_rejected stage=access credential=oauth reason=expired'],
+        ['mcp_auth_rejected stage=access credential=oauth reason=revoked'],
+        ['mcp_auth_rejected stage=refresh reason=revoked'],
+        ['mcp_auth_rejected stage=refresh reason=expired'],
+        ['mcp_auth_rejected stage=refresh reason=client_mismatch'],
+        ['mcp_auth_rejected stage=refresh reason=resource_mismatch'],
+      ]);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('rejects non-HTTPS non-loopback redirect URIs', async () => {

@@ -83,6 +83,8 @@ bun run mcp:revoke <grant-id>
 
 OAuth access tokens, refresh tokens, authorization codes, and fallback personal grants are stored only as SHA-256 hashes. Revoke an OAuth connection from the client or via `POST /api/oauth/revoke`; revocation blocks the next MCP call.
 
+For `invalid_token` and refresh failures, look for `mcp_auth_rejected` in the service logs around the failed request's UTC time. `stage=access` and `stage=refresh` distinguish API calls from refresh attempts. An access `token_not_found` can mean the client reused an access token replaced by a refresh; the service cannot distinguish that from an unknown token. Check the client's refresh logs before asking the user to reconnect. These diagnostics contain fixed reason codes, not credentials, request bodies, or account identifiers.
+
 ## Commands
 
 ```bash
