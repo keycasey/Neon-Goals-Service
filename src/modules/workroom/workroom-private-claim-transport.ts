@@ -3,7 +3,7 @@ import { lstat } from 'node:fs/promises';
 import { createConnection, createServer, type Socket } from 'node:net';
 import { performance } from 'node:perf_hooks';
 import { z } from 'zod/v4';
-import { assertPrivateDirectory, boundedChannel, checkDeadline } from './workroom-private-host-channel';
+import { assertPrivateDirectory, boundedChannel, checkDeadline, ownPrivateSocketPath } from './workroom-private-host-channel';
 
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,160}$/);
 const discordId = z.string().regex(/^\d{17,20}$/);
@@ -156,18 +156,21 @@ export async function startWorkroomPrivateClaimListener(options: {
       resolve();
     });
   });
+  let owned: Awaited<ReturnType<typeof ownPrivateSocketPath>> | undefined;
   try {
-    // chmod only a socket we just bound in our validated private directory.
-    const { chmod } = await import('node:fs/promises');
-    await chmod(socketPath, 0o600);
+    owned = await ownPrivateSocketPath(socketPath);
+    await owned.restrict();
   } catch (error) {
     await new Promise<void>(resolve => server.close(() => resolve()));
+    await owned?.remove();
     throw error;
   }
+  const cleanup = owned.remove;
   return {
     async close() {
       for (const socket of sockets) socket.destroy();
       await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+      await cleanup();
     },
   };
 }

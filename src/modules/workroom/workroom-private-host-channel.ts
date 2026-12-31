@@ -1,4 +1,4 @@
-import { lstat, realpath } from 'node:fs/promises';
+import { chmod, lstat, realpath, unlink } from 'node:fs/promises';
 import type { Socket } from 'node:net';
 import { dirname, isAbsolute, normalize } from 'node:path';
 import type { z } from 'zod/v4';
@@ -66,4 +66,26 @@ export function checkDeadline(deadlineMs: number) {
   if (!Number.isInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 12_000) {
     throw new Error('Invalid private Workroom deadline');
   }
+}
+
+// Some Node-compatible runtimes close the listener without removing the
+// filesystem entry. Record the bound inode before serving and never remove a
+// different entry. The socket directory is private to the trusted host user.
+export async function ownPrivateSocketPath(socketPath: string) {
+  const bound = await lstat(socketPath, { bigint: true });
+  if (!bound.isSocket() || bound.uid !== BigInt(process.getuid?.() ?? -1)) {
+    throw new Error('Invalid bound Workroom socket');
+  }
+  const remove = async () => {
+    await assertPrivateDirectory(socketPath);
+    try {
+      const entry = await lstat(socketPath, { bigint: true });
+      if (entry.isSocket() && entry.dev === bound.dev && entry.ino === bound.ino && entry.uid === bound.uid) {
+        await unlink(socketPath);
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+  };
+  return { restrict: () => chmod(socketPath, 0o600), remove };
 }
