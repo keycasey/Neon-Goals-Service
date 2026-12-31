@@ -1,4 +1,5 @@
-import { describe, expect, it, mock } from 'bun:test';
+import { describe, expect, it, mock, spyOn } from 'bun:test';
+import { Logger } from '@nestjs/common';
 import { McpAuthGuard, hashMcpToken } from './mcp-auth.guard';
 
 function context(request: any, setHeader = mock(() => {})) {
@@ -55,6 +56,25 @@ describe('McpAuthGuard', () => {
       'WWW-Authenticate',
       'Bearer resource_metadata="https://goals.example.com/api/.well-known/oauth-protected-resource", scope="goals:read goals:write"',
     );
+  });
+
+  it('keeps the public invalid_token challenge generic while logging the internal credential reason', async () => {
+    const setHeader = mock(() => {});
+    const guard = new McpAuthGuard(
+      { get: (key: string) => ({ MCP_ENABLED: 'true', MCP_PERSONAL_GRANTS_ENABLED: 'true' })[key] } as any,
+      { mcpPersonalGrant: { findUnique: mock(async () => ({ revokedAt: null, expiresAt: new Date(0) })) } } as any,
+      {} as any,
+    );
+    const warn = spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+    try {
+      await expect(guard.canActivate(context({
+        headers: { authorization: 'Bearer ngmcp_private-fixture' },
+      }, setHeader))).rejects.toThrow('Grant is invalid, expired, or revoked');
+      expect(setHeader).toHaveBeenCalledWith('WWW-Authenticate', 'Bearer error="invalid_token"');
+      expect(warn.mock.calls).toEqual([['mcp_auth_rejected stage=access reason=personal_expired']]);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('returns insufficient_scope when a read token calls a write tool', async () => {

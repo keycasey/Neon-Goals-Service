@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Injectable,
+  Logger,
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
@@ -73,6 +74,8 @@ export function mcpFeatureEnabled(config: ConfigService, key: string) {
 
 @Injectable()
 export class McpOAuthService {
+  private readonly logger = new Logger(McpOAuthService.name);
+
   constructor(
     private readonly config: ConfigService,
     private readonly prisma: PrismaService,
@@ -406,21 +409,31 @@ export class McpOAuthService {
     const refreshToken = typeof body.refresh_token === 'string' ? body.refresh_token : '';
     const clientId = typeof body.client_id === 'string' ? body.client_id : '';
     const resource = typeof body.resource === 'string' ? body.resource : '';
-    const requestedScopes = typeof body.scope === 'string' ? parseScopes(body.scope) : null;
+    let requestedScopes: string[] | null;
+    try {
+      requestedScopes = typeof body.scope === 'string' ? parseScopes(body.scope) : null;
+    } catch (error) {
+      this.logger.warn('mcp_auth_rejected stage=refresh reason=invalid_scope');
+      throw error;
+    }
     const now = new Date();
     const tokenPair = this.newTokenPair();
     const token = await this.prisma.$transaction(async (tx) => {
       const current = await tx.mcpOAuthToken.findUnique({
         where: { refreshTokenHash: hashOAuthSecret(refreshToken) },
       });
-      if (
-        !current || current.revokedAt || (current.refreshExpiresAt !== null && current.refreshExpiresAt <= now) ||
-        current.clientId !== clientId || current.resource !== resource
-      ) {
+      if (!current || current.revokedAt || (current.refreshExpiresAt !== null && current.refreshExpiresAt <= now) ||
+          current.clientId !== clientId || current.resource !== resource) {
+        const reason = !refreshToken ? 'missing_token' : !current ? 'token_not_found'
+          : current.revokedAt ? 'revoked'
+          : current.refreshExpiresAt !== null && current.refreshExpiresAt <= now ? 'expired'
+          : current.clientId !== clientId ? 'client_mismatch' : 'resource_mismatch';
+        this.logger.warn(`mcp_auth_rejected stage=refresh reason=${reason}`);
         throw new OAuthProtocolError('invalid_grant', 'Refresh token is invalid, expired, or revoked');
       }
       const scopes = requestedScopes || current.scopes;
       if (scopes.some((scope) => !current.scopes.includes(scope))) {
+        this.logger.warn('mcp_auth_rejected stage=refresh reason=scope_escalation');
         throw new OAuthProtocolError('invalid_scope', 'Refresh cannot add scopes');
       }
       // A durable connection keeps the same refresh credential until revoked.
@@ -434,6 +447,7 @@ export class McpOAuthService {
           },
         });
         if (updated.count !== 1) {
+          this.logger.warn('mcp_auth_rejected stage=refresh reason=concurrent_change mode=durable');
           throw new OAuthProtocolError('invalid_grant', 'Connection was revoked or refreshed concurrently');
         }
         tokenPair.refreshToken = refreshToken;
@@ -450,6 +464,7 @@ export class McpOAuthService {
         },
       });
       if (rotated.count !== 1) {
+        this.logger.warn('mcp_auth_rejected stage=refresh reason=concurrent_change mode=rotating');
         throw new OAuthProtocolError('invalid_grant', 'Refresh token was already used');
       }
       return { scopes };
@@ -513,6 +528,9 @@ export class McpOAuthService {
       where: { accessTokenHash: hashOAuthSecret(token) },
     });
     if (!grant || grant.revokedAt || grant.accessExpiresAt <= now || grant.resource !== this.resource) {
+      const reason = !grant ? 'token_not_found' : grant.revokedAt ? 'revoked'
+        : grant.accessExpiresAt <= now ? 'expired' : 'resource_mismatch';
+      this.logger.warn(`mcp_auth_rejected stage=access credential=oauth reason=${reason}`);
       return null;
     }
     await this.prisma.mcpOAuthToken.update({

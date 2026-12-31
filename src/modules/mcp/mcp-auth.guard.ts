@@ -3,6 +3,7 @@ import {
   ExecutionContext,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -34,6 +35,7 @@ export class McpAuthGuard implements CanActivate {
     private readonly oauth: McpOAuthService,
   ) {}
 
+  private readonly logger = new Logger(McpAuthGuard.name);
   private readonly traffic = new ThrottlerStorageService();
 
   onModuleDestroy() {
@@ -88,9 +90,12 @@ export class McpAuthGuard implements CanActivate {
     }
     const token = authorization.slice('Bearer '.length).trim();
     let principal: McpPrincipal | null = null;
+    let rejection = token ? 'unsupported_or_disabled_credential' : 'empty_bearer';
 
     if (mcpFeatureEnabled(this.config, 'MCP_OAUTH_ENABLED') && token.startsWith('ngat_')) {
       principal = await this.oauth.resolveAccessToken(token);
+      // OAuth resolver records the specific reason.
+      rejection = 'oauth_resolver';
     }
 
     // Separate Neon-issued agent grants. No human OAuth or Workroom credential fallback.
@@ -99,7 +104,8 @@ export class McpAuthGuard implements CanActivate {
         where: { tokenHash: hashMcpToken(token) },
         include: { member: { include: { team: true } } },
       });
-      if (grant && !grant.revokedAt && grant.expiresAt > new Date() && !grant.member.revokedAt
+      const now = new Date();
+      if (grant && !grant.revokedAt && grant.expiresAt > now && !grant.member.revokedAt
         && grant.membershipVersion === grant.member.enrollmentVersion) {
         const { member } = grant;
         principal = {
@@ -109,6 +115,10 @@ export class McpAuthGuard implements CanActivate {
           teamAccess: { userId: member.team.ownerId, teamId: member.teamId, memberId: member.id, role: member.role,
             ...(this.config.get('MCP_OWNER_READ_TEAM_ID') === member.teamId && { readOwnerGoals: true }) },
         };
+      } else {
+        rejection = !grant ? 'team_token_not_found' : grant.revokedAt ? 'team_revoked'
+          : grant.expiresAt <= now ? 'team_expired' : grant.member.revokedAt ? 'team_member_revoked'
+          : 'team_membership_version_mismatch';
       }
     }
 
@@ -116,16 +126,22 @@ export class McpAuthGuard implements CanActivate {
       const grant = await this.prisma.mcpPersonalGrant.findUnique({
         where: { tokenHash: hashMcpToken(token) },
       });
-      if (grant && !grant.revokedAt && grant.expiresAt > new Date()) {
+      const now = new Date();
+      if (grant && !grant.revokedAt && grant.expiresAt > now) {
         principal = { userId: grant.userId, grantId: grant.id, scopes: grant.scopes };
         await this.prisma.mcpPersonalGrant.update({
           where: { id: grant.id },
           data: { lastUsedAt: new Date() },
         });
+      } else {
+        rejection = !grant ? 'personal_token_not_found' : grant.revokedAt ? 'personal_revoked' : 'personal_expired';
       }
     }
 
     if (!principal) {
+      if (rejection !== 'oauth_resolver') {
+        this.logger.warn(`mcp_auth_rejected stage=access reason=${rejection}`);
+      }
       challenge('error="invalid_token"');
       throw new UnauthorizedException('Grant is invalid, expired, or revoked');
     }
