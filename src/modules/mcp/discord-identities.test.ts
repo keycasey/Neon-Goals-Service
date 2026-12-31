@@ -31,3 +31,17 @@ test('shared channel profiles omit host IDs and reject stale or ambiguous snapsh
   expect(read({ ...s, profiles: [profiles[0],profiles[0]] })).toEqual([]);
   expect(read({ ...s, profiles: [{ ...profiles[0], avatarUrl: 'https://example.com/track' }] })).toEqual([]);
 });
+
+test('accepts only the exact published Gang parent portrait path', () => {
+  const guildId = '111111111111111111', conversationId = '222222222222222222';
+  const url = 'https://goals.keycasey.com/gang/' + 'a'.repeat(64) + '/parent.png';
+  const read = (avatarUrl: string) => displayProfiles({
+    guildId, conversationId, enrollmentVersion: 1, observedAt: Date.now(),
+    profiles: [{ subjectId: crypto.randomUUID(), alias: 'One', avatarUrl }],
+  }, guildId, conversationId, 1);
+  expect(read(url)).toEqual([{ displayName: 'One', avatarUrl: url }]);
+  for (const bad of [url + '?track', url + '#hash', url.replace('.com/', '.com.invalid/'),
+    url.replace('https:', 'http:'), url.replace('aa/', 'a/'), url.replace('parent', 'other')]) {
+    expect(read(bad)).toEqual([]);
+  }
+});

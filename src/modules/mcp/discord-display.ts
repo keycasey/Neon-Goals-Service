@@ -6,7 +6,10 @@ const snow = z.string().regex(/^[1-9][0-9]{16,19}$/);
 const profile = z.strictObject({
   subjectId: z.string().uuid(),
   alias: z.string().trim().min(1).max(80).regex(/^[\p{L}\p{N} ._#'-]+$/u),
-  avatarUrl: z.string().regex(/^https:\/\/cdn\.discordapp\.com\/avatars\/[1-9][0-9]{16,19}\/(?:a_)?[a-f0-9]{32}\.(?:png|webp|gif)$/),
+  avatarUrl: z.union([
+    z.string().regex(/^https:\/\/cdn\.discordapp\.com\/avatars\/[1-9][0-9]{16,19}\/(?:a_)?[a-f0-9]{32}\.(?:png|webp|gif)$/),
+    z.string().regex(/^https:\/\/goals\.keycasey\.com\/gang\/[a-f0-9]{64}\/parent\.png$/),
+  ]),
 });
 const snapshot = z.strictObject({
   guildId: snow, conversationId: snow, enrollmentVersion: z.number().int().nonnegative(),
