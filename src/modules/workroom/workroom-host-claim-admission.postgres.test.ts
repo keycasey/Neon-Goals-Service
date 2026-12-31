@@ -44,8 +44,8 @@ test.skipIf(!url)('host claim preflight returns only the exact live native run a
    policy:{...discord,issuer,subject,projectId:project.id,ownerId,teamId:team.id,memberId:member.id,syntheticTaskId:task.id,route:hostRoute},
   });
   expect(await preflight.authorize(input)).toBeNull();
-  const allow=async()=>{
-   const p=await links.reviewClaim(ownerId,{...selection,grantId});
+  const allow=async(id=grantId)=>{
+   const p=await links.reviewClaim(ownerId,{...selection,grantId:id});
    await links.confirmClaim(ownerId,{reviewId:p.reviewId,action:'allow_project_claim'});
   };
   await allow();
@@ -82,11 +82,17 @@ test.skipIf(!url)('host claim preflight returns only the exact live native run a
   enabled=true;
   await db.goalMcpMember.update({where:{id:member.id},data:{enrollmentVersion:{increment:1}}});
   expect(await preflight.recheck(ready!.pin)).toBeNull();
-  const active=await preflight.authorize(input);
+  expect(await preflight.authorize(input)).toBeNull();
   await links.revokeClaim(ownerId,{grantId,projectId:project.id,action:'revoke_project_claim'});
   expect(await preflight.authorize(input)).toBeNull();
-  await allow();
-  expect(await preflight.recheck(active!.pin)).toBeNull();
+  await expect(allow()).rejects.toThrow('Project review unavailable');
+  await links.revoke(ownerId,{grantId,projectId:project.id,action:'revoke_and_unlink'});
+  const freshRead=await links.review(ownerId,selection);
+  const {grantId:freshGrantId}=await links.confirm(ownerId,{reviewId:freshRead.reviewId,action:'allow_project_reads'});
+  expect(freshGrantId).not.toBe(grantId);
+  await allow(freshGrantId);
+  expect((await preflight.authorize(input))?.pin).toMatchObject({grantId:freshGrantId,memberVersion:1});
+  expect(await preflight.recheck(ready!.pin)).toBeNull();
  } finally {
   await db.$transaction([
    db.workroomDeliveryReceipt.deleteMany({where:{task:{project:{ownerId}}}}),
