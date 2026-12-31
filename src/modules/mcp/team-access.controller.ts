@@ -109,6 +109,25 @@ export class TeamAccessController {
     });
   }
 
+  // Read-only enrollment history, not a discovery source or proof of access.
+  @Get('discord-identities')
+  @Header('Cache-Control', 'private, no-store')
+  async discordIdentities(@CurrentUser('userId') ownerId: string) {
+    if (!ownerId) throw new UnauthorizedException();
+    const members = await this.db.goalMcpMember.findMany({
+      where: { team: { ownerId, owner: { isDemo: false } }, revokedAt: null,
+        issuer: { startsWith: 'discord:' } },
+      select: { teamId: true, issuer: true, subject: true, role: true },
+      orderBy: [{ role: 'asc' }, { subject: 'asc' }],
+    });
+    return members.flatMap(({ teamId, issuer, subject, role }) => {
+      const guildId = /^discord:([1-9][0-9]{16,19}):default$/.exec(issuer)?.[1];
+      if (!guildId || teamId !== 'guild_' + guildId || !/^[1-9][0-9]{16,19}$/.test(subject)
+          || (role !== 'worker' && role !== 'orchestrator')) return [];
+      return [{ guildId, conversationId: subject, role }];
+    });
+  }
+
   @Get('members')
   @Header('Cache-Control', 'private, no-store')
   async members(@CurrentUser('userId') ownerId: string) {
