@@ -5,7 +5,7 @@ import { Prisma } from '@prisma/client';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { PrismaService } from '../../config/prisma.service';
-import type { WorkroomBoard, WorkroomWorker } from './workroom.contract';
+import type { WorkroomBoard, WorkroomGoalItem, WorkroomWorker } from './workroom.contract';
 
 @Controller('workroom')
 @UseGuards(JwtAuthGuard)
@@ -17,10 +17,10 @@ export class WorkroomController {
 
   @Get('board')
   @Header('Cache-Control', 'private, no-store')
-  async board(@CurrentUser('userId') userId: string, @Query('projects') projects?: string): Promise<WorkroomBoard> {
+  async board(@CurrentUser('userId') userId: string, @Query('projects') projects?: string, @Query('goals') goals?: string): Promise<WorkroomBoard> {
     if (!userId) throw new NotFoundException();
     const includeProjects = projects === '1' && this.config?.get('WORKROOM_PROJECTS_ENABLED') === 'true';
-    const [rows, capacities, requesters, projectTasks, links, receipts] = await this.prisma.$transaction(tx => Promise.all([
+    const [rows, capacities, requesters, projectTasks, links, receipts, goalItems] = await this.prisma.$transaction(tx => Promise.all([
       tx.decisionWorkItem.findMany({
         where: { goal: { userId } }, orderBy: { id: 'asc' },
         include: { requests: { where: { request: { userId } }, orderBy: { requestId: 'asc' },
@@ -48,6 +48,11 @@ export class WorkroomController {
         JOIN "WorkroomHandoff" h ON h."taskId" = t.id AND h."toGrantId" = t."assigneeGrantId"
           AND h.revision = COALESCE(t."assignmentRevision", t.revision)
         WHERE p."ownerId" = ${userId}` : [],
+      goals === '1' ? tx.goal.findMany({
+        where: { userId, mcpTeamId: { not: null }, type: 'action', status: { not: 'archived' } },
+        orderBy: { id: 'asc' },
+        select: { id: true, title: true, status: true },
+      }) : [],
     ]), { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
     const cap = new Map(capacities.map(row => [row.workerId, row.capacityPoints]));
     const workers = new Map<string, WorkroomWorker>();
@@ -91,6 +96,8 @@ export class WorkroomController {
         ...(epic ? { epicId: epic.id } : {}), id: task.id, title: task.title, projectId: task.projectId, projectTitle: task.project.title,
         acceptance: task.acceptance, issueNumber: task.issueNumber, assignedWorkerId, status, points: task.points, decisionRequestIds: [] });
     }
-    return { items, ...(linked.size ? { linkedEpics: [...linked.values()] } : {}), workers: [...workers.values()].sort((a, b) => a.workerId.localeCompare(b.workerId)) };
+    return { items, ...(goals === '1' ? {
+      goalItems: goalItems.filter((goal): goal is WorkroomGoalItem => goal.status !== 'archived'),
+    } : {}), ...(linked.size ? { linkedEpics: [...linked.values()] } : {}), workers: [...workers.values()].sort((a, b) => a.workerId.localeCompare(b.workerId)) };
   }
 }

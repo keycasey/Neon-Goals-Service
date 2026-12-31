@@ -18,7 +18,11 @@ export class GoalsService {
     const where: any = { userId };
 
     if (filters?.type) where.type = filters.type;
-    if (filters?.status) where.status = filters.status;
+    if (filters?.status) {
+      where.status = filters.status === GoalStatus.active
+        ? { in: [GoalStatus.active, GoalStatus.ready_to_review] }
+        : filters.status;
+    }
 
     return this.prisma.goal.findMany({
       where,
