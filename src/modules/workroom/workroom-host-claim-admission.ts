@@ -105,6 +105,8 @@ export function createWorkroomHostClaimAdmission(options: {
           SELECT g.id,g."ownerClaimVersion" AS version FROM "WorkroomAgentGrant" g
           JOIN "WorkroomProject" p ON p.id=g."projectId" JOIN "User" u ON u.id=p."ownerId" AND NOT u."isDemo"
           WHERE p.id=${policy.projectId} AND u.id=${policy.ownerId} AND g.issuer=${policy.issuer} AND g.subject=${policy.subject}
+          AND g."ownerReadMemberId"=${before[0].id} AND g."ownerReadEnrollmentVersion"=${before[0].enrollmentVersion}
+          AND g."ownerReadConversationId"=${policy.conversationId}
           AND g."discordConversationId"=${policy.conversationId} AND g."canReadTasks" AND NOT g."canClaimTasks"
           AND NOT g."canUpdateTasks" AND NOT g."canAssignTasks" AND NOT g."canBeAssignedTasks"
           AND g."revokedAt" IS NULL AND g."expiresAt">(statement_timestamp() AT TIME ZONE 'UTC')
