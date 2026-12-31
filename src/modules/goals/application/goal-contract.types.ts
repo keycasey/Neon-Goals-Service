@@ -1,5 +1,5 @@
 export type GoalKind = 'item' | 'finance' | 'action' | 'group';
-export const editableGoalStatuses = ['active', 'completed', 'archived'] as const;
+export const editableGoalStatuses = ['active', 'completed', 'archived', 'ready_to_review'] as const;
 export const publicGoalStatuses = [...editableGoalStatuses, 'backlog'] as const;
 export type PublicGoalStatus = typeof publicGoalStatuses[number];
 export type McpWritableGoalStatus = typeof editableGoalStatuses[number];

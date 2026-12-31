@@ -3,6 +3,7 @@ import { expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../config/prisma.service';
+import { GoalsService } from '../goals/goals.service';
 import { WorkroomController } from './workroom.controller';
 
 const url = process.env.WORKROOM_ASSIGNMENT_TEST_URL;
@@ -96,6 +97,41 @@ test.skipIf(!url)('one owner filter per issuer and subject, not per project gran
     await db.workroomAgentGrant.deleteMany({ where: { project: { ownerId } } });
     await db.workroomProject.deleteMany({ where: { ownerId } });
     await db.user.deleteMany({ where: { id: ownerId } });
+    await db.$disconnect();
+  }
+});
+
+test.skipIf(!url)('canonical review goals appear once and stay within the owner team boundary', async () => {
+  const db = new PrismaService({ datasourceUrl: url });
+  const owner = randomUUID(), other = randomUUID();
+  try {
+    await db.user.createMany({ data: [owner, other].map(id => ({
+      id, name: 'Test', email: id + '@example.invalid',
+    })) });
+    const team = await db.goalMcpTeam.create({ data: { ownerId: owner } });
+    const shared = { userId: owner, mcpTeamId: team.id, description: '', type: 'action' as const };
+    const item = await db.goal.create({ data: { ...shared, title: 'Shared review', status: 'ready_to_review' } });
+    await db.goal.createMany({ data: [
+      { ...shared, title: 'Archived', status: 'archived' },
+      { ...shared, title: 'Private review', mcpTeamId: null, status: 'ready_to_review' },
+      { ...shared, title: 'Epic', type: 'group', status: 'ready_to_review' },
+    ] });
+    const board = new WorkroomController(db);
+    const goals = new GoalsService(db, null!, null!);
+    expect((await goals.findAll(owner, { status: 'active' })).map(goal => goal.id)).toContain(item.id);
+    expect((await goals.findAll(other, { status: 'active' }))).toEqual([]);
+    expect((await board.board(owner)).goalItems).toBeUndefined();
+    expect((await board.board(other, undefined, '1')).goalItems).toEqual([]);
+    expect((await board.board(owner, undefined, '1')).goalItems).toEqual([
+      { id: item.id, title: item.title, status: 'ready_to_review' },
+    ]);
+    await db.goal.update({ where: { id: item.id }, data: { status: 'active' } });
+    expect((await board.board(owner, undefined, '1')).goalItems).toEqual([
+      { id: item.id, title: item.title, status: 'active' },
+    ]);
+  } finally {
+    await db.goal.deleteMany({ where: { userId: owner } });
+    await db.user.deleteMany({ where: { id: { in: [owner, other] } } });
     await db.$disconnect();
   }
 });

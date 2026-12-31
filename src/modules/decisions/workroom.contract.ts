@@ -4,6 +4,7 @@ import type { DecisionRequester, DecisionWorkItem } from './decision.contract';
 export interface WorkroomBoard {
   items: (WorkroomItem | ProjectBoardItem)[];
   workers: WorkroomWorker[];
+  goalItems?: WorkroomGoalItem[];
   /** Linked Epics only, not a complete project inventory. */
   linkedEpics?: ProjectBoardEpic[];
 }
@@ -41,4 +42,11 @@ export interface ProjectBoardItem extends DecisionWorkItem {
   assignedWorkerId: string | null;
   points: number | null;
   decisionRequestIds: [];
+}
+
+/** The owner's shared Action Goal, not a separate Workroom record. */
+export interface WorkroomGoalItem {
+  id: string;
+  title: string;
+  status: 'backlog' | 'active' | 'ready_to_review' | 'completed';
 }
