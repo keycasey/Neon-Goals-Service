@@ -1,3 +1,4 @@
+import { currentChildChain } from "./team-child-approval";
 import {
   CanActivate,
   ExecutionContext,
@@ -106,7 +107,10 @@ export class McpAuthGuard implements CanActivate {
       });
       const now = new Date();
       if (grant && !grant.revokedAt && grant.expiresAt > now && !grant.member.revokedAt
-        && grant.membershipVersion === grant.member.enrollmentVersion) {
+        && grant.membershipVersion === grant.member.enrollmentVersion
+        && (grant.member.childIncarnation == null || await currentChildChain(
+          this.prisma, grant.member.team.ownerId, grant.id, grant.member.id, grant.member.childIncarnation, grant.scopes,
+        ))) {
         const { member } = grant;
         principal = {
           userId: member.team.ownerId,
