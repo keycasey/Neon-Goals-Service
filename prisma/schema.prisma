@@ -973,6 +973,9 @@ model GoalMcpTeam {
   @@unique([id, ownerId])
 }
 model GoalMcpMember {
+  childIncarnation String? @db.Uuid
+  childParentSubject String? @db.Uuid
+  childParentIncarnation String? @db.Uuid
   discordDisplay    Json?
   id                String         @id @default(cuid())
   teamId            String
@@ -999,7 +1002,37 @@ model GoalMcpGrant {
   membershipVersion Int           @default(0)
   member            GoalMcpMember @relation(fields: [memberId], references: [id], onDelete: Cascade)
 
+  childApproval GoalMcpChildApproval? @relation("ChildGrant")
+  subagents     GoalMcpChildApproval[] @relation("ParentGrant")
+
   @@index([memberId])
+}
+
+// One immutable binding per existing grant. No inheritance or enrollment.
+model GoalMcpChildApproval {
+  grantId             String       @id
+  grant               GoalMcpGrant @relation("ChildGrant", fields: [grantId], references: [id], onDelete: Cascade)
+  parentGrantId       String
+  parentGrant         GoalMcpGrant @relation("ParentGrant", fields: [parentGrantId], references: [id], onDelete: Cascade)
+  ownerId             String
+  teamId              String
+  guildId             String
+  accountId           String
+  conversationId      String
+  issuer              String
+  subjectId           String       @db.Uuid
+  incarnationId       String       @db.Uuid
+  parentSubjectId     String       @db.Uuid
+  parentIncarnationId String       @db.Uuid
+  memberId            String
+  enrollmentVersion   Int
+  scope               String
+  revision            String
+  expiresAt           DateTime
+  revokedAt           DateTime?
+  createdAt           DateTime     @default(now())
+
+  @@index([ownerId, teamId, subjectId, incarnationId])
 }
 
 enum GoalMcpRole {

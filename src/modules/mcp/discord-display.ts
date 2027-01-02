@@ -68,3 +68,17 @@ export async function reconcileDiscordDisplay(db: PrismaClient,
   }, { isolationLevel: 'Serializable' });
   return result;
 }
+
+// Stored on the individual worker, not in the root snapshot. Only the
+// committed host lease supplies this profile. Display is never grant proof.
+const childDisplay = z.strictObject({
+  guildId: snow, conversationId: snow, incarnationId: z.uuidv4(),
+  enrollmentVersion: z.int().nonnegative(), profile,
+});
+
+export function childDisplaySnapshot(value: unknown, subject: string, incarnation: string, version: number) {
+  const parsed = childDisplay.safeParse(value);
+  if (!parsed.success || parsed.data.incarnationId !== incarnation ||
+      parsed.data.enrollmentVersion !== version || parsed.data.profile.subjectId !== subject) return null;
+  return parsed.data;
+}

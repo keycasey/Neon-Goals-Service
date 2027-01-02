@@ -1,4 +1,4 @@
-import { displayProfiles } from './discord-display';
+import { childDisplaySnapshot, displayProfiles } from './discord-display';
 import { BadRequestException, ConflictException } from '@nestjs/common';
 import { z } from 'zod';
 import { Body, NotFoundException, Post, Controller, Get, Header, Inject, Optional, UnauthorizedException, UseGuards } from '@nestjs/common';
@@ -118,15 +118,30 @@ export class TeamAccessController {
     const members = await this.db.goalMcpMember.findMany({
       where: { team: { ownerId, owner: { isDemo: false } }, revokedAt: null,
         issuer: { startsWith: 'discord:' } },
-      select: { teamId: true, issuer: true, subject: true, role: true, enrollmentVersion: true, discordDisplay: true },
+      select: { teamId: true, issuer: true, subject: true, role: true, enrollmentVersion: true, discordDisplay: true, childIncarnation: true },
       orderBy: [{ role: 'asc' }, { subject: 'asc' }],
     });
-    return members.flatMap(({ teamId, issuer, subject, role, enrollmentVersion, discordDisplay }) => {
+    const children = new Map<string, Array<{displayName: string; avatarUrl: string}>>();
+    for (const member of members) {
+      if (!member.childIncarnation || member.role !== 'worker') continue;
+      const child = childDisplaySnapshot(member.discordDisplay, member.subject,
+        member.childIncarnation, member.enrollmentVersion);
+      if (!child || member.teamId !== 'guild_' + child.guildId ||
+          member.issuer !== 'discord:' + child.guildId + ':default') continue;
+      const key = child.guildId + ':' + child.conversationId;
+      const list = children.get(key) ?? [];
+      list.push({ displayName: child.profile.alias, avatarUrl: child.profile.avatarUrl });
+      children.set(key, list);
+    }
+    return members.flatMap(({ teamId, issuer, subject, role, enrollmentVersion, discordDisplay, childIncarnation }) => {
+      if (childIncarnation) return [];
       const guildId = /^discord:([1-9][0-9]{16,19}):default$/.exec(issuer)?.[1];
       if (!guildId || teamId !== 'guild_' + guildId || !/^[1-9][0-9]{16,19}$/.test(subject)
           || (role !== 'worker' && role !== 'orchestrator')) return [];
       const profiles = displayProfiles(discordDisplay, guildId, subject, enrollmentVersion);
-      return [{ guildId, conversationId: subject, role, ...(profiles.length ? { profiles } : {}) }];
+      const subagents = children.get(guildId + ':' + subject);
+      return [{ guildId, conversationId: subject, role, ...(profiles.length ? { profiles } : {}),
+        ...(subagents?.length ? { subagents } : {}) }];
     });
   }
 
